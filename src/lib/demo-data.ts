@@ -84,13 +84,20 @@ export interface ViviendaContratoDemo {
   resguardoFianzaVerificado: boolean;
   propietarioNombre: string;
   propietarioEmail: string;
-  propietarioTelefono?: string;
   autorizaCompartirTelefono?: boolean;
   estadoContrato?: "activo" | "finalizado";
   fechaFinalizacion?: string;
   fianzaDevueltaCompleta?: boolean;
   notaCierreFianza?: string;
   ultimaActualizacionRenta?: string;
+  estadoInicialValidadoInquilino?: boolean;
+  estadoInicialValidadoFecha?: string;
+  urlContratoPdf?: string;
+  nombreContratoPdf?: string;
+  urlResguardoFianza?: string;
+  nombreResguardoFianza?: string;
+  urlCertificadoEnergetico?: string;
+  nombreCertificadoEnergetico?: string;
   inquilinoNombre: string;
   inquilinoEmail: string;
   idPasaporteInquicheck: string;
@@ -126,9 +133,12 @@ export const VIVIENDAS_DEMO: ViviendaContratoDemo[] = [
     resguardoFianzaVerificado: true,
     propietarioNombre: "Javier Mendoza",
     propietarioEmail: "javier.mendoza@ejemplo.es",
-    propietarioTelefono: "612 345 678",
     autorizaCompartirTelefono: true,
     estadoContrato: "activo",
+    estadoInicialValidadoInquilino: false,
+    nombreContratoPdf: "Contrato_LAU_Fuencarral_2024.pdf",
+    nombreResguardoFianza: "Resguardo_IVIMA_DEP28912.pdf",
+    nombreCertificadoEnergetico: "Etiqueta_CEE_Letra_B.pdf",
     inquilinoNombre: "Elena Soler",
     inquilinoEmail: "elena.soler@ejemplo.es",
     idPasaporteInquicheck: "#IC-E42GC2",
@@ -392,5 +402,103 @@ export const VIVIENDAS_DEMO: ViviendaContratoDemo[] = [
       enlaceInquicheck: "https://inquicheck.vercel.app/",
       selloVerificacion: "Fianza en GVA · Respuesta media < 24 h",
     },
+  },
+];
+
+export interface CandidatoCatalogo {
+  id: string;
+  codigoPasaporte: string;
+  alias: string;
+  zonaBusqueda: string;
+  numTitulares: number;
+  vinculo: string;
+  ocupaciones: string[];
+  categoriaContrato: string;
+  antiguedadAnios: number;
+  ingresosNetosEur: number;
+  rentaMaxima35Eur: number;
+  solvencyScore: number;
+  pagosPuntualesPct: number | null; // Mejora: historial real de pagos si está disponible
+  mesesVerificados: number;
+  autorizaContactoAnteriorCasero: boolean;
+  presentacion: string;
+}
+
+export const CATALOGO_INQUILINOS_DEMO: CandidatoCatalogo[] = [
+  {
+    id: "cand-1",
+    codigoPasaporte: "TYH-INQ-942B",
+    alias: "Elena S.",
+    zonaBusqueda: "Madrid Centro / Chamberí",
+    numTitulares: 1,
+    vinculo: "Individual",
+    ocupaciones: ["Arquitecta"],
+    categoriaContrato: "Contrato Indefinido",
+    antiguedadAnios: 4,
+    ingresosNetosEur: 3400,
+    rentaMaxima35Eur: 1190,
+    solvencyScore: 96,
+    pagosPuntualesPct: 100,
+    mesesVerificados: 34,
+    autorizaContactoAnteriorCasero: true,
+    presentacion:
+      "Arquitecta con contrato indefinido, no fumadora y sin mascotas. Busco piso luminoso de larga estancia.",
+  },
+  {
+    id: "cand-2",
+    codigoPasaporte: "TYH-INQ-518M",
+    alias: "Carlos M. y Lucía R.",
+    zonaBusqueda: "Madrid Sur / Valdemoro / Getafe",
+    numTitulares: 2,
+    vinculo: "Matrimonio / Pareja",
+    ocupaciones: ["Ingeniero de Software", "Enfermera (Sector Público)"],
+    categoriaContrato: "Indefinido + Funcionario",
+    antiguedadAnios: 6,
+    ingresosNetosEur: 4850,
+    rentaMaxima35Eur: 1695,
+    solvencyScore: 98,
+    pagosPuntualesPct: 100,
+    mesesVerificados: 24,
+    autorizaContactoAnteriorCasero: true,
+    presentacion:
+      "Pareja estable sin mascotas. Buscamos vivienda de 2-3 habitaciones bien comunicada.",
+  },
+  {
+    id: "cand-3",
+    codigoPasaporte: "TYH-INQ-307V",
+    alias: "Marcos D.",
+    zonaBusqueda: "Valencia / Camins al Grau",
+    numTitulares: 1,
+    vinculo: "Individual",
+    ocupaciones: ["Analista Financiero"],
+    categoriaContrato: "Contrato Indefinido",
+    antiguedadAnios: 3,
+    ingresosNetosEur: 2750,
+    rentaMaxima35Eur: 960,
+    solvencyScore: 91,
+    pagosPuntualesPct: 100,
+    mesesVerificados: 22,
+    autorizaContactoAnteriorCasero: false,
+    presentacion:
+      "Teletrabajo híbrido, persona tranquila y cuidadosa con el hogar.",
+  },
+  {
+    id: "cand-4",
+    codigoPasaporte: "TYH-INQ-819B",
+    alias: "Sofía G. y Marta P.",
+    zonaBusqueda: "Barcelona / Eixample / Gràcia",
+    numTitulares: 2,
+    vinculo: "Amigos / Compañeros",
+    ocupaciones: ["Diseñadora UX", "Farmacéutica"],
+    categoriaContrato: "Contrato Indefinido",
+    antiguedadAnios: 2,
+    ingresosNetosEur: 4100,
+    rentaMaxima35Eur: 1435,
+    solvencyScore: 89,
+    pagosPuntualesPct: null,
+    mesesVerificados: 0,
+    autorizaContactoAnteriorCasero: false,
+    presentacion:
+      "Primer alquiler a través de Techo y Hecho, solvencia laboral verificada por CSV TGSS.",
   },
 ];

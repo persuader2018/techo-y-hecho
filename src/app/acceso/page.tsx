@@ -41,6 +41,7 @@ function AccesoFormContenido() {
     const rolParam = searchParams.get("rol");
     const codigoParam = searchParams.get("codigo");
     const confirmado = searchParams.get("confirmado");
+    const inactividad = searchParams.get("inactividad");
 
     if (modoParam === "register" || codigoParam) setModo("register");
     if (rolParam === "propietario" || rolParam === "inquilino") setRol(rolParam);
@@ -50,6 +51,12 @@ function AccesoFormContenido() {
         tipo: "ok",
         texto:
           "¡Correo confirmado correctamente! Ya puedes iniciar sesión con tu cuenta.",
+      });
+    } else if (inactividad === "1") {
+      setFeedback({
+        tipo: "error",
+        texto:
+          "Por seguridad, tu sesión se ha cerrado automáticamente tras 10 minutos de inactividad. Vuelve a iniciar sesión.",
       });
     }
   }, [searchParams]);

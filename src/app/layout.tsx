@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Playfair_Display, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import CookieBanner from "@/components/CookieBanner";
+import SplashIntro from "@/components/SplashIntro";
 import { AppProvider } from "@/components/AppContext";
 
 const playfair = Playfair_Display({
@@ -44,6 +45,7 @@ export default function RootLayout({
   return (
     <html lang="es" className={`${playfair.variable} ${jakarta.variable}`}>
       <body className="min-h-screen bg-surface text-on-surface selection:bg-secondary-container selection:text-on-secondary-container">
+        <SplashIntro />
         <AppProvider>
           {children}
           <CookieBanner />

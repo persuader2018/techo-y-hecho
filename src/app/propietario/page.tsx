@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Building2,
   Calendar,
@@ -9,6 +10,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Crown,
   Flag,
   History,
   MessageCircle,
@@ -27,6 +29,7 @@ type SubTab = "pendientes" | "historico" | "contrato" | "nuevo";
 export default function PropietarioPage() {
   const {
     usuario,
+    alternarDemoPro,
     viviendas,
     viviendaActiva,
     seleccionarVivienda,
@@ -72,7 +75,6 @@ export default function PropietarioPage() {
     "Vivienda devuelta en buen estado, se devuelve el 100 % de la fianza."
   );
   const [autorizaTel, setAutorizaTel] = useState(false);
-  const [telPropietario, setTelPropietario] = useState("");
   const [msgContrato, setMsgContrato] = useState<string | null>(null);
 
   if (usuario && usuario.rol !== "propietario") {
@@ -696,19 +698,11 @@ export default function PropietarioPage() {
                         className="mt-0.5"
                       />
                       <span>
-                        Autorizo compartir mi teléfono en el Pasaporte del
-                        inquilino como referencia positiva (RGPD)
+                        Autorizo indicar en el Pasaporte del inquilino que
+                        aceptaría ponerme en contacto como referencia (sin
+                        mostrar mi teléfono públicamente)
                       </span>
                     </label>
-                    {autorizaTel && (
-                      <input
-                        type="tel"
-                        value={telPropietario}
-                        onChange={(e) => setTelPropietario(e.target.value)}
-                        placeholder="Tu teléfono de contacto (ej. 612 345 678)"
-                        className="w-full px-3.5 py-2 rounded-lg bg-white text-xs text-primary border border-outline-variant/50"
-                      />
-                    )}
                   </div>
 
                   <button
@@ -718,7 +712,6 @@ export default function PropietarioPage() {
                         fianzaDevueltaCompleta: fianzaCompleta,
                         notaCierreFianza: notaCierre,
                         autorizaCompartirTelefono: autorizaTel,
-                        telefonoPropietario: telPropietario,
                       });
                       setMsgContrato(
                         "Arrendamiento finalizado correctamente y guardado en el historial."
@@ -740,8 +733,42 @@ export default function PropietarioPage() {
           </div>
         )}
 
-        {/* SUBMENÚ 4: NUEVO PISO (CON FOTO PERSONALIZADA + FECHA INICIO + WHATSAPP) */}
-        {tab === "nuevo" && (
+        {/* SUBMENÚ 4: NUEVO PISO (Límite 1 vivienda en Plan Gratis; ilimitadas en Plan Pro) */}
+        {tab === "nuevo" && viviendas.length >= 1 && !usuario?.esPro ? (
+          <div className="bg-primary text-on-primary rounded-2xl p-8 max-w-2xl space-y-5 shadow-md animate-enter">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 text-amber-200 text-xs font-bold uppercase">
+              <Crown className="w-3.5 h-3.5" />
+              Límite del Plan Gratis alcanzado (1 vivienda)
+            </span>
+            <h2 className="font-editorial text-3xl font-normal">
+              Pasa al Plan Pro para añadir más viviendas
+            </h2>
+            <p className="text-sm text-primary-fixed-dim leading-relaxed">
+              Tu primera vivienda es <strong>gratis para siempre</strong>. Para
+              gestionar 2 o más pisos en alquiler, acceder al{" "}
+              <strong>Catálogo de Inquilinos Verificados</strong> y analizar
+              contratos/fianzas/CEE con IA, activa la versión Pro.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <Link
+                href="/planes"
+                className="btn-press px-6 py-3 rounded-xl bg-surface text-primary text-xs font-bold inline-flex items-center gap-2"
+              >
+                <Crown className="w-4 h-4 text-amber-700" />
+                Ver Plan Pro (Stripe preparado)
+              </Link>
+              {usuario?.esDemo && (
+                <button
+                  type="button"
+                  onClick={alternarDemoPro}
+                  className="btn-press px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold"
+                >
+                  Desbloquear en modo Demo (Pro)
+                </button>
+              )}
+            </div>
+          </div>
+        ) : tab === "nuevo" && (
           <form
             onSubmit={handleAltaVivienda}
             className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 shadow-xs space-y-5 max-w-2xl animate-enter"

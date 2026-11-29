@@ -87,9 +87,9 @@ export default function PasaportePage() {
       ? Math.round((rentasPagadas.length / todasLasRentas.length) * 100)
       : null;
 
-  // Referencia telefónica del anterior propietario SOLO si dio consentimiento explícito
-  const referenciaCasero = viviendas.find(
-    (v) => v.autorizaCompartirTelefono && v.propietarioTelefono
+  // Referencia del anterior propietario SOLO indicando que autorizaría contacto (sin teléfono directo)
+  const autorizaReferenciaAnterior = viviendas.some(
+    (v) => v.autorizaCompartirTelefono
   );
 
   const solvencia = usuario?.solvenciaIntegrada || null;
@@ -286,17 +286,18 @@ export default function PasaportePage() {
                 </div>
               )}
 
-              {/* Teléfono del anterior propietario SOLO si dio consentimiento */}
-              {referenciaCasero && (
+              {/* Autorización de contacto del anterior propietario (SIN teléfono directo por privacidad RGPD) */}
+              {autorizaReferenciaAnterior && (
                 <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-3 text-xs text-emerald-950">
                   <Phone className="w-5 h-5 text-emerald-700 shrink-0" />
                   <div>
                     <strong className="block">
-                      Referencia directa de anterior propietario autorizada (RGPD)
+                      Referencia de anterior propietario disponible
                     </strong>
                     <span>
-                      Teléfono: <strong>{referenciaCasero.propietarioTelefono}</strong>{" "}
-                      · Vivienda en {referenciaCasero.municipio}
+                      El anterior propietario autorizaría ponerse en contacto
+                      como referencia positiva previa solicitud (sin exponer su
+                      teléfono públicamente).
                     </span>
                   </div>
                 </div>

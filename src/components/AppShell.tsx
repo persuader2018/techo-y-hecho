@@ -5,36 +5,46 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   Award,
   Building2,
+  CheckCircle2,
   CreditCard,
-  ExternalLink,
+  Crown,
   FileText,
   Home,
   LogIn,
   LogOut,
   ShieldCheck,
+  Users,
   Wrench,
 } from "lucide-react";
 import { useApp } from "./AppContext";
 
 const NAV_INQUILINO = [
-  { href: "/portal", label: "Mi Piso", mobileLabel: "Piso", icon: Home },
-  { href: "/pagos", label: "Pagos", mobileLabel: "Pagos", icon: CreditCard },
-  { href: "/averias", label: "Averías", mobileLabel: "Averías", icon: Wrench },
-  { href: "/contrato", label: "Legal y Fianza", mobileLabel: "Legal", icon: FileText },
-  { href: "/pasaporte", label: "Pasaporte", mobileLabel: "Pasaporte", icon: Award },
+  { href: "/portal", label: "Mi Piso", mobileLabel: "Piso", icon: Home, pro: false },
+  { href: "/pagos", label: "Pagos", mobileLabel: "Pagos", icon: CreditCard, pro: false },
+  { href: "/averias", label: "Averías", mobileLabel: "Averías", icon: Wrench, pro: false },
+  { href: "/contrato", label: "Legal y Fianza", mobileLabel: "Legal", icon: FileText, pro: false },
+  { href: "/pasaporte", label: "Pasaporte", mobileLabel: "Pasaporte", icon: Award, pro: false },
 ];
 
 const NAV_PROPIETARIO = [
-  { href: "/propietario", label: "Expedientes", mobileLabel: "Expedientes", icon: Building2 },
-  { href: "/pagos", label: "Verificar Pagos", mobileLabel: "Pagos", icon: CreditCard },
-  { href: "/contrato", label: "Legal y Fianza", mobileLabel: "Legal", icon: FileText },
+  { href: "/propietario", label: "Expedientes", mobileLabel: "Pisos", icon: Building2, pro: false },
+  { href: "/pagos", label: "Recibos y Pagos", mobileLabel: "Pagos", icon: CreditCard, pro: false },
+  { href: "/contrato", label: "Legal y Fianza", mobileLabel: "Legal", icon: FileText, pro: false },
+  { href: "/catalogo", label: "Catálogo", mobileLabel: "Catálogo", icon: Users, pro: true },
 ];
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { usuario, viviendas, viviendaActiva, seleccionarVivienda, cerrarSesion } =
-    useApp();
+  const {
+    usuario,
+    viviendas,
+    viviendaActiva,
+    seleccionarVivienda,
+    cerrarSesion,
+    toastMensaje,
+    alternarDemoPro,
+  } = useApp();
 
   const inquicheckUrl =
     process.env.NEXT_PUBLIC_INQUICHECK_URL || "https://inquicheck.vercel.app";
@@ -110,13 +120,18 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`text-[13px] font-semibold tracking-wide transition-colors pb-1 whitespace-nowrap ${
+                    className={`text-[13px] font-semibold tracking-wide transition-colors pb-1 whitespace-nowrap inline-flex items-center gap-1.5 ${
                       active
                         ? "text-primary border-b-2 border-primary"
                         : "text-on-surface-variant hover:text-primary"
                     }`}
                   >
                     {item.label}
+                    {item.pro && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-extrabold uppercase tracking-wider">
+                        PRO
+                      </span>
+                    )}
                   </Link>
                 );
               })}
@@ -127,6 +142,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2.5">
             {usuario && !esPublica ? (
               <>
+                {usuario.rol === "propietario" && usuario.esDemo && (
+                  <button
+                    type="button"
+                    onClick={alternarDemoPro}
+                    className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold transition-all ${
+                      usuario.esPro
+                        ? "bg-amber-200 text-amber-950"
+                        : "bg-surface-container-low text-on-surface-variant hover:bg-amber-100"
+                    }`}
+                    title="Alternar vista Gratis / Pro en modo Demo"
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    {usuario.esPro ? "Pro (Demo)" : "Probar Pro"}
+                  </button>
+                )}
                 <span
                   className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold ${
                     usuario.rol === "propietario"
@@ -160,8 +190,21 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      {/* Contenido principal */}
-      <main className="flex-1 w-full pb-24 lg:pb-12">{children}</main>
+      {/* Contenido principal con transición suave al cambiar de pestaña */}
+      <main key={pathname} className="flex-1 w-full pb-24 lg:pb-12 animate-tab">
+        {children}
+      </main>
+
+      {/* Toast animado de confirmación */}
+      {toastMensaje && (
+        <div
+          role="status"
+          className="fixed bottom-24 lg:bottom-8 right-4 z-50 max-w-sm bg-primary text-on-primary px-4 py-3 rounded-xl shadow-lg flex items-center gap-2.5 text-xs font-semibold animate-enter"
+        >
+          <CheckCircle2 className="w-4 h-4 text-secondary-fixed shrink-0" />
+          <span>{toastMensaje}</span>
+        </div>
+      )}
 
       {/* Footer editorial */}
       <footer className="border-t border-outline-variant/50 bg-surface-container-low/70 pb-24 lg:pb-10">
@@ -210,6 +253,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </p>
             <ul className="space-y-1.5 text-xs text-on-surface-variant">
               <li>
+                <Link href="/planes" className="hover:text-primary font-semibold text-secondary">
+                  Planes Gratis vs. Pro
+                </Link>
+              </li>
+              <li>
                 <Link href="/legal/aviso-legal" className="hover:text-primary">
                   Aviso Legal (LSSI-CE)
                 </Link>
@@ -242,7 +290,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         >
           <div
             className={`grid gap-1 ${
-              navItems.length === 3 ? "grid-cols-3" : "grid-cols-5"
+              navItems.length === 4 ? "grid-cols-4" : "grid-cols-5"
             }`}
           >
             {navItems.map((item) => {

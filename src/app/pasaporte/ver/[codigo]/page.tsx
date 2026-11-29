@@ -21,10 +21,7 @@ interface PasaportePublico {
     employment_category?: string;
     auditor_notes?: string;
   } | null;
-  referencia_propietario?: {
-    telefono?: string;
-    municipio?: string;
-  } | null;
+  autoriza_contacto_anterior_propietario?: boolean;
 }
 
 function PasaportePublicoContenido() {
@@ -52,10 +49,9 @@ function PasaportePublicoContenido() {
             auditor_notes:
               "Coherencia documental verificada bajo Protocolo Custodia Cero.",
           },
-          referencia_propietario: {
-            telefono: d.propietarioTelefono,
-            municipio: d.municipio,
-          },
+          autoriza_contacto_anterior_propietario: Boolean(
+            d.autorizaCompartirTelefono
+          ),
         });
         return;
       }
@@ -167,13 +163,13 @@ function PasaportePublicoContenido() {
               </div>
             )}
 
-            {datos.referencia_propietario?.telefono && (
+            {datos.autoriza_contacto_anterior_propietario && (
               <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-3 text-xs text-emerald-950">
                 <Phone className="w-5 h-5 text-emerald-700 shrink-0" />
                 <span>
-                  Teléfono del anterior propietario autorizado:{" "}
-                  <strong>{datos.referencia_propietario.telefono}</strong> (
-                  {datos.referencia_propietario.municipio})
+                  <strong>Referencia disponible:</strong> el anterior propietario
+                  autorizaría ponerse en contacto como referencia positiva (sin
+                  exponer su teléfono públicamente).
                 </span>
               </div>
             )}

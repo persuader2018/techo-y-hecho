@@ -175,17 +175,17 @@ export default function PagosPage() {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 className="font-editorial text-3xl sm:text-4xl text-primary font-normal">
-              {esPropietario ? "Verificación de Pagos" : "Pagos y Facturas"}
+              {esPropietario ? "Recibos y Verificación de Pagos" : "Mis Pagos y Facturas"}
             </h1>
             <p className="text-sm text-on-surface-variant mt-1">
               {viviendaActiva.alias} ·{" "}
               {esPropietario
-                ? "Confirma únicamente los pagos ya realizados por tu inquilino"
-                : "Rentas separadas de suministros"}
+                ? "Pasa los recibos al inquilino y verifica cuando los haya abonado"
+                : "Consulta los recibos pasados por tu propietario y márcalos como pagados"}
             </p>
           </div>
 
-          {/* Submenú de pestañas según rol */}
+          {/* Submenú de pestañas según rol: SOLO el propietario pasa recibos nuevos */}
           <div className="inline-flex bg-surface-container-low p-1 rounded-xl border border-outline-variant/40 self-start sm:self-auto">
             <button
               type="button"
@@ -211,7 +211,7 @@ export default function PagosPage() {
               <Zap className="w-3.5 h-3.5" />
               Suministros
             </button>
-            {!esPropietario && (
+            {esPropietario && (
               <button
                 type="button"
                 onClick={() => setTab("nuevo")}
@@ -222,7 +222,7 @@ export default function PagosPage() {
                 }`}
               >
                 <Plus className="w-3.5 h-3.5" />
-                Subir / IA
+                Pasar recibo / IA
               </button>
             )}
           </div>

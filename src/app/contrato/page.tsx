@@ -1,11 +1,17 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   Calculator,
   Camera,
   CheckCircle2,
+  Crown,
+  ExternalLink,
   FileText,
+  FileUp,
+  Leaf,
+  Lock,
   MessageSquare,
   Scale,
   ShieldCheck,
@@ -26,10 +32,21 @@ const PREGUNTAS_RAPIDAS = [
 ];
 
 export default function ContratoPage() {
-  const { usuario, viviendaActiva, agregarFotoEstadoInicial } = useApp();
+  const {
+    usuario,
+    viviendaActiva,
+    agregarFotoEstadoInicial,
+    validarEstadoInicialInquilino,
+    subirDocumentoContrato,
+    alternarDemoPro,
+  } = useApp();
+
+  const esPropietario = usuario?.rol === "propietario";
+  const tienePro = Boolean(usuario?.esPro);
+
   const [tab, setTab] = useState<SubTab>("asesor");
 
-  // Asesor IA
+  // Asesor IA (INTACTO Y 100 % GRATIS PARA EL INQUILINO)
   const [consulta, setConsulta] = useState("");
   const [consultando, setConsultando] = useState(false);
   const [respuestaIa, setRespuestaIa] = useState<{
@@ -40,7 +57,18 @@ export default function ContratoPage() {
   } | null>(null);
   const [errorIa, setErrorIa] = useState<string | null>(null);
 
-  // Fotos estado inicial (Fianza)
+  // Análisis IA de documentos subidos (SOLO PROPIETARIO PRO)
+  const [analizandoDoc, setAnalizandoDoc] = useState<string | null>(null);
+  const [resultadoDocIa, setResultadoDocIa] = useState<{
+    tipo: string;
+    estado_cumplimiento: string;
+    resumen: string;
+    puntos_clave?: string[];
+    aviso_legal?: string;
+  } | null>(null);
+  const [mostrarAvisoProDoc, setMostrarAvisoProDoc] = useState(false);
+
+  // Fotos estado inicial (solo propietario sube; inquilino solo valida la 1.ª vez)
   const [estancia, setEstancia] = useState("");
   const [notaFoto, setNotaFoto] = useState("");
   const [fotoUrlTemp, setFotoUrlTemp] = useState<string | null>(null);
@@ -66,7 +94,7 @@ export default function ContratoPage() {
     tieneClausulaActualizacion: true,
   });
 
-  const preguntarAbaogadoIa = async (texto: string) => {
+  const preguntarAbogadoIa = async (texto: string) => {
     if (!texto.trim()) return;
     setConsulta(texto);
     setConsultando(true);
@@ -90,26 +118,64 @@ export default function ContratoPage() {
     }
   };
 
+  const handleSubirDocumento = async (
+    tipo: "contrato" | "fianza" | "certificado_energetico",
+    file: File | undefined
+  ) => {
+    if (!file) return;
+    const url = await subirImagenSeguro(file, "fianza", Boolean(usuario?.esDemo));
+    await subirDocumentoContrato(tipo, url, file.name);
+  };
+
+  const analizarDocumentoPro = async (
+    tipo: "contrato" | "fianza" | "certificado_energetico",
+    nombreArchivo: string
+  ) => {
+    if (!tienePro) {
+      setMostrarAvisoProDoc(true);
+      return;
+    }
+    setMostrarAvisoProDoc(false);
+    setAnalizandoDoc(tipo);
+    setResultadoDocIa(null);
+    try {
+      const res = await fetch("/api/ia/analizar-documento", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tipoDocumento: tipo,
+          nombreArchivo,
+          textoExtraido: `Revisión de ${nombreArchivo} para la vivienda ${
+            viviendaActiva?.alias || ""
+          } en ${viviendaActiva?.municipio || "España"}.`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Error analizando documento");
+      setResultadoDocIa({ tipo, ...data });
+    } catch {
+      setResultadoDocIa(null);
+    } finally {
+      setAnalizandoDoc(null);
+    }
+  };
+
   const handleArchivoFotoFianza = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const url = await subirImagenSeguro(
-      file,
-      "fianza",
-      Boolean(usuario?.esDemo)
-    );
+    const url = await subirImagenSeguro(file, "fianza", Boolean(usuario?.esDemo));
     setFotoUrlTemp(url);
   };
 
-  const handleGuardarFotoFianza = (e: React.FormEvent) => {
+  const handleGuardarFotoFianza = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!estancia.trim() || !fotoUrlTemp) return;
-    agregarFotoEstadoInicial({
+    await agregarFotoEstadoInicial({
       estancia: estancia.trim(),
       url: fotoUrlTemp,
-      nota: notaFoto.trim() || "Estado inicial verificado al inicio del alquiler.",
+      nota: notaFoto.trim() || "Estado inicial registrado por el propietario.",
     });
     setEstancia("");
     setNotaFoto("");
@@ -119,7 +185,7 @@ export default function ContratoPage() {
   return (
     <AppShell>
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-6 animate-enter">
-        {/* Cabecera + Submenú limpio */}
+        {/* Cabecera + Submenú */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 className="font-editorial text-3xl sm:text-4xl text-primary font-normal">
@@ -154,7 +220,7 @@ export default function ContratoPage() {
                 }`}
               >
                 <Camera className="w-3.5 h-3.5" />
-                Fianza y Fotos ({viviendaActiva.fotosEstadoInicial.length})
+                Docs y Fotos ({viviendaActiva.fotosEstadoInicial.length})
               </button>
             )}
             <button
@@ -172,15 +238,14 @@ export default function ContratoPage() {
           </div>
         </div>
 
-        {/* SUBMENÚ 1: ASESOR LEGAL IA PROTAGONISTA */}
+        {/* SUBMENÚ 1: ASESOR LEGAL IA (INTACTO PARA EL INQUILINO) */}
         {tab === "asesor" && (
-          <div className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 shadow-xs space-y-6 animate-enter">
+          <div className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 shadow-xs space-y-6 animate-tab">
             <div className="flex items-center gap-2 text-secondary text-xs font-bold uppercase tracking-wider">
               <Sparkles className="w-4 h-4" />
               Pregunta cualquier duda de la Ley de Vivienda (RDL 29/2026)
             </div>
 
-            {/* Preguntas rápidas en 1 clic */}
             <div className="space-y-2">
               <span className="text-xs text-outline font-semibold">
                 Preguntas frecuentes (pulsa para consultar al instante):
@@ -190,7 +255,7 @@ export default function ContratoPage() {
                   <button
                     key={preg}
                     type="button"
-                    onClick={() => preguntarAbaogadoIa(preg)}
+                    onClick={() => preguntarAbogadoIa(preg)}
                     className="btn-press text-left p-3.5 rounded-xl bg-surface-container-low hover:bg-secondary-container/40 text-xs font-medium text-primary border border-outline-variant/40 transition-colors"
                   >
                     {preg}
@@ -202,7 +267,7 @@ export default function ContratoPage() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                preguntarAbaogadoIa(consulta);
+                preguntarAbogadoIa(consulta);
               }}
               className="flex flex-col sm:flex-row gap-3"
             >
@@ -257,137 +322,295 @@ export default function ContratoPage() {
           </div>
         )}
 
-        {/* SUBMENÚ 2: CONTRATO, FIANZA Y FOTOS DEL ESTADO INICIAL */}
+        {/* SUBMENÚ 2: CONTRATO, FIANZA, CERTIFICADO ENERGÉTICO Y FOTOS DE ESTANCIAS */}
         {tab === "fianza" && viviendaActiva && (
-          <div className="space-y-6 animate-enter">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-surface-container flex items-center justify-center text-primary">
-                    <FileText className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="font-editorial text-xl text-primary">
-                      Contrato LAU
-                    </h2>
-                    <p className="text-xs text-on-surface-variant">
-                      Código {viviendaActiva.codigoVinculacion} · Inicio{" "}
-                      {viviendaActiva.fechaInicio}
-                    </p>
-                  </div>
-                </div>
-                <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
-                  Activo
-                </span>
-              </div>
-
-              <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-secondary-container/70 flex items-center justify-center text-secondary">
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h2 className="font-editorial text-xl text-primary">
-                      Fianza: {viviendaActiva.fianzaEur} €
-                    </h2>
-                    <p className="text-xs text-on-surface-variant">
-                      {viviendaActiva.organismoFianza}
-                    </p>
-                  </div>
-                </div>
-                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Depositada
-                </span>
-              </div>
-            </div>
-
-            {/* Fotos del estado inicial del piso para proteger la fianza */}
-            <div className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 space-y-6">
-              <div>
-                <h2 className="font-editorial text-2xl text-primary">
-                  Fotos del Estado Inicial del Piso (Protección de Fianza)
-                </h2>
-                <p className="text-xs text-on-surface-variant mt-1">
-                  Sube fotos al entrar para dejar constancia del estado real de
-                  cada habitación y evitar discusiones al devolver la fianza.
-                </p>
-              </div>
-
-              <form
-                onSubmit={handleGuardarFotoFianza}
-                className="p-5 rounded-xl bg-surface-container-low grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
-              >
-                <div className="md:col-span-4 space-y-1">
-                  <label className="text-xs font-semibold text-primary">
-                    Estancia
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={estancia}
-                    onChange={(e) => setEstancia(e.target.value)}
-                    placeholder="Ej. Cocina y electrodomésticos"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest text-xs text-primary"
-                  />
-                </div>
-                <div className="md:col-span-4 space-y-1">
-                  <label className="text-xs font-semibold text-primary">
-                    Nota de estado
-                  </label>
-                  <input
-                    type="text"
-                    value={notaFoto}
-                    onChange={(e) => setNotaFoto(e.target.value)}
-                    placeholder="Ej. Encimera impecable, horno nuevo"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest text-xs text-primary"
-                  />
-                </div>
-                <div className="md:col-span-4 flex gap-2">
-                  <label className="flex-1 btn-press px-3 py-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant text-xs font-semibold text-primary inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                    <Camera className="w-4 h-4 text-secondary" />
-                    {fotoUrlTemp ? "Foto lista" : "Elegir foto"}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleArchivoFotoFianza}
-                      className="hidden"
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    disabled={!fotoUrlTemp}
-                    className="btn-press px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-semibold disabled:opacity-50"
-                  >
-                    Guardar
-                  </button>
-                </div>
-              </form>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                {viviendaActiva.fotosEstadoInicial.map((f) => (
+          <div className="space-y-6 animate-tab">
+            {/* 3 Documentos Opcionales: Contrato, Depósito de Fianza y Certificado Energético */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[
+                {
+                  tipo: "contrato" as const,
+                  titulo: "Contrato de Alquiler",
+                  subtitulo:
+                    viviendaActiva.nombreContratoPdf || "Opcional · Sin adjuntar aún",
+                  url: viviendaActiva.urlContratoPdf,
+                  icon: FileText,
+                },
+                {
+                  tipo: "fianza" as const,
+                  titulo: "Depósito de Fianza",
+                  subtitulo:
+                    viviendaActiva.nombreResguardoFianza ||
+                    `${viviendaActiva.fianzaEur} € · ${viviendaActiva.organismoFianza}`,
+                  url: viviendaActiva.urlResguardoFianza,
+                  icon: ShieldCheck,
+                },
+                {
+                  tipo: "certificado_energetico" as const,
+                  titulo: "Certificado Energético",
+                  subtitulo:
+                    viviendaActiva.nombreCertificadoEnergetico ||
+                    "Etiqueta CEE · Opcional",
+                  url: viviendaActiva.urlCertificadoEnergetico,
+                  icon: Leaf,
+                },
+              ].map((doc) => {
+                const Icon = doc.icon;
+                return (
                   <div
-                    key={f.id}
-                    className="rounded-xl overflow-hidden border border-outline-variant/40 bg-surface-container-low/50"
+                    key={doc.tipo}
+                    className="bg-surface-container-lowest rounded-2xl p-5 border border-outline-variant/40 flex flex-col justify-between gap-4"
                   >
-                    <img
-                      src={f.url}
-                      alt={f.estancia}
-                      className="w-full h-40 object-cover"
-                    />
-                    <div className="p-3.5 space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <strong className="text-primary">{f.estancia}</strong>
-                        <span className="text-[11px] text-outline">
-                          {f.fecha}
-                        </span>
+                    <div className="space-y-2">
+                      <div className="w-10 h-10 rounded-xl bg-surface-container flex items-center justify-center text-secondary">
+                        <Icon className="w-5 h-5" />
                       </div>
-                      <p className="text-xs text-on-surface-variant">
-                        {f.nota}
+                      <h2 className="font-editorial text-xl text-primary">
+                        {doc.titulo}
+                      </h2>
+                      <p className="text-xs text-on-surface-variant break-words">
+                        {doc.subtitulo}
                       </p>
                     </div>
+
+                    <div className="space-y-2">
+                      {/* Ver documento si existe */}
+                      {doc.url && (
+                        <a
+                          href={doc.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-press w-full py-2 px-3 rounded-xl bg-surface-container-low hover:bg-surface-container text-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                        >
+                          Ver documento
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+
+                      {/* SOLO el propietario puede adjuntar y analizar con IA (PRO) */}
+                      {esPropietario && (
+                        <>
+                          <label className="btn-press w-full py-2 px-3 rounded-xl bg-surface-container hover:bg-surface-container-high text-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                            <FileUp className="w-3.5 h-3.5 text-secondary" />
+                            {doc.url ? "Reemplazar archivo" : "Adjuntar PDF / Foto"}
+                            <input
+                              type="file"
+                              accept="application/pdf,image/*"
+                              onChange={(e) =>
+                                handleSubirDocumento(doc.tipo, e.target.files?.[0])
+                              }
+                              className="hidden"
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              analizarDocumentoPro(doc.tipo, doc.subtitulo)
+                            }
+                            disabled={analizandoDoc === doc.tipo}
+                            className="btn-press w-full py-2 px-3 rounded-xl bg-primary text-on-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                          >
+                            {tienePro ? (
+                              <Sparkles className="w-3.5 h-3.5 text-secondary-fixed" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5 text-amber-300" />
+                            )}
+                            {analizandoDoc === doc.tipo
+                              ? "Analizando..."
+                              : "Analizar con IA (PRO)"}
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                ))}
+                );
+              })}
+            </div>
+
+            {/* Aviso Plan Pro si propietario Gratis intenta analizar documento con IA */}
+            {mostrarAvisoProDoc && esPropietario && !tienePro && (
+              <div className="p-5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-enter">
+                <div className="text-xs text-amber-950 space-y-1">
+                  <strong className="inline-flex items-center gap-1.5 text-sm">
+                    <Crown className="w-4 h-4 text-amber-700" />
+                    Análisis de documentos con IA exclusivo del Plan Pro
+                  </strong>
+                  <p>
+                    Subir y compartir el contrato, fianza y certificado energético
+                    con tu inquilino es <strong>gratis</strong>. El análisis
+                    automático con IA está incluido en el Plan Pro de propietarios.
+                  </p>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <Link
+                    href="/planes"
+                    className="btn-press px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold"
+                  >
+                    Ver Plan Pro
+                  </Link>
+                  {usuario?.esDemo && (
+                    <button
+                      type="button"
+                      onClick={alternarDemoPro}
+                      className="btn-press px-3.5 py-2.5 rounded-xl bg-amber-200 text-amber-950 text-xs font-bold"
+                    >
+                      Probar Pro (Demo)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Resultado del análisis IA PRO */}
+            {resultadoDocIa && (
+              <div className="p-6 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3 animate-enter text-xs">
+                <div className="flex items-center justify-between">
+                  <strong className="font-editorial text-xl text-emerald-950">
+                    Auditoría IA ({resultadoDocIa.tipo.replace("_", " ")}):{" "}
+                    {resultadoDocIa.estado_cumplimiento}
+                  </strong>
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold text-[10px]">
+                    PLAN PRO
+                  </span>
+                </div>
+                <p className="text-emerald-950">{resultadoDocIa.resumen}</p>
+                {resultadoDocIa.puntos_clave && (
+                  <ul className="list-disc pl-5 space-y-1 text-emerald-900">
+                    {resultadoDocIa.puntos_clave.map((p, i) => (
+                      <li key={i}>{p}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {/* Fotos del Estado Inicial de las Estancias */}
+            <div className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-editorial text-2xl text-primary">
+                    Estado Inicial de las Estancias (Fianza)
+                  </h2>
+                  <p className="text-xs text-on-surface-variant mt-1">
+                    {esPropietario
+                      ? "Sube las fotos de cada estancia al entregar llaves para que tu inquilino valide el estado inicial."
+                      : "Revisa las fotos subidas por el propietario y valida el estado inicial de la vivienda la primera vez que entras."}
+                  </p>
+                </div>
+
+                {/* Validación única del inquilino (sin poder subir fotos) */}
+                {!esPropietario && (
+                  <div className="shrink-0">
+                    {viviendaActiva.estadoInicialValidadoInquilino ? (
+                      <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
+                        <CheckCircle2 className="w-4 h-4" />
+                        Estado validado ({viviendaActiva.estadoInicialValidadoFecha || "OK"})
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={validarEstadoInicialInquilino}
+                        className="btn-press px-5 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-2"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Validar estado inicial del piso
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {esPropietario && viviendaActiva.estadoInicialValidadoInquilino && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold shrink-0">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Validado por el inquilino
+                  </span>
+                )}
+              </div>
+
+              {/* Formulario de subida de fotos: SOLO visible para el PROPIETARIO */}
+              {esPropietario && (
+                <form
+                  onSubmit={handleGuardarFotoFianza}
+                  className="p-5 rounded-xl bg-surface-container-low grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                >
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="text-xs font-semibold text-primary">
+                      Estancia
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={estancia}
+                      onChange={(e) => setEstancia(e.target.value)}
+                      placeholder="Ej. Cocina y electrodomésticos"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest text-xs text-primary"
+                    />
+                  </div>
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="text-xs font-semibold text-primary">
+                      Nota de estado
+                    </label>
+                    <input
+                      type="text"
+                      value={notaFoto}
+                      onChange={(e) => setNotaFoto(e.target.value)}
+                      placeholder="Ej. Encimera impecable, horno nuevo"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-lowest text-xs text-primary"
+                    />
+                  </div>
+                  <div className="md:col-span-4 flex gap-2">
+                    <label className="flex-1 btn-press px-3 py-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant text-xs font-semibold text-primary inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                      <Camera className="w-4 h-4 text-secondary" />
+                      {fotoUrlTemp ? "Foto lista" : "Subir foto"}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleArchivoFotoFianza}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={!fotoUrlTemp}
+                      className="btn-press px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-semibold disabled:opacity-50"
+                    >
+                      Guardar
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+                {viviendaActiva.fotosEstadoInicial.length === 0 ? (
+                  <p className="text-xs text-outline col-span-full">
+                    Todavía no se han subido fotos del estado inicial.
+                  </p>
+                ) : (
+                  viviendaActiva.fotosEstadoInicial.map((f) => (
+                    <div
+                      key={f.id}
+                      className="rounded-xl overflow-hidden border border-outline-variant/40 bg-surface-container-low/50"
+                    >
+                      <img
+                        src={f.url}
+                        alt={f.estancia}
+                        className="w-full h-40 object-cover"
+                      />
+                      <div className="p-3.5 space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <strong className="text-primary">{f.estancia}</strong>
+                          <span className="text-[11px] text-outline">
+                            {f.fecha}
+                          </span>
+                        </div>
+                        <p className="text-xs text-on-surface-variant">
+                          {f.nota}
+                        </p>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>
@@ -395,7 +618,7 @@ export default function ContratoPage() {
 
         {/* SUBMENÚ 3: CALCULADORA LEGAL SUBIDA 2 % */}
         {tab === "subida" && (
-          <div className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 shadow-xs space-y-5 max-w-2xl animate-enter">
+          <div className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 shadow-xs space-y-5 max-w-2xl animate-tab">
             <h2 className="font-editorial text-2xl text-primary">
               Calculadora de Subida Legal (Tope 2 % RDL 29/2026)
             </h2>

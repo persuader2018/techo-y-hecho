@@ -18,6 +18,7 @@ export interface UsuarioSesion {
   email: string;
   rol: RolUsuario;
   esDemo: boolean;
+  esPro: boolean;
   registradoDesde: string;
   codigoPasaporte: string;
   presentacionInquilino: string;
@@ -27,6 +28,9 @@ export interface UsuarioSesion {
 interface AppContextType {
   usuario: UsuarioSesion | null;
   cargandoDatos: boolean;
+  toastMensaje: string | null;
+  mostrarToast: (msg: string) => void;
+  alternarDemoPro: () => void;
   viviendas: ViviendaContratoDemo[];
   viviendaActiva: ViviendaContratoDemo | null;
   seleccionarVivienda: (id: string) => void;
@@ -59,6 +63,12 @@ interface AppContextType {
   agregarFotoEstadoInicial: (
     foto: Omit<FotoEstadoInicial, "id" | "fecha">
   ) => Promise<void>;
+  validarEstadoInicialInquilino: () => Promise<void>;
+  subirDocumentoContrato: (
+    tipo: "contrato" | "fianza" | "certificado_energetico",
+    url: string,
+    nombreArchivo: string
+  ) => Promise<void>;
   guardarPresentacionInquilino: (texto: string) => Promise<void>;
   guardarSolvenciaIntegrada: (
     solvencia: ResultadoSolvenciaIntegrada
@@ -72,7 +82,6 @@ interface AppContextType {
     fianzaDevueltaCompleta: boolean;
     notaCierreFianza: string;
     autorizaCompartirTelefono: boolean;
-    telefonoPropietario?: string;
   }) => Promise<void>;
   crearNuevaVivienda: (datos: {
     direccion: string;
@@ -101,8 +110,29 @@ function generarCodigoPasaporte(seed?: string) {
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [usuario, setUsuario] = useState<UsuarioSesion | null>(null);
   const [cargandoDatos, setCargandoDatos] = useState(false);
+  const [toastMensaje, setToastMensaje] = useState<string | null>(null);
   const [viviendas, setViviendas] = useState<ViviendaContratoDemo[]>([]);
   const [viviendaActivaId, setViviendaActivaId] = useState<string>("");
+
+  const mostrarToast = useCallback((msg: string) => {
+    setToastMensaje(msg);
+    setTimeout(() => {
+      setToastMensaje((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  const alternarDemoPro = () => {
+    setUsuario((prev) => {
+      if (!prev || !prev.esDemo) return prev;
+      const nuevoPro = !prev.esPro;
+      mostrarToast(
+        nuevoPro
+          ? "Previsualización Plan Pro activada (Demo)"
+          : "Previsualización Plan Gratis activada (Demo)"
+      );
+      return { ...prev, esPro: nuevoPro };
+    });
+  };
 
   const cargarDatosRealesSupabase = useCallback(
     async (userId: string, email: string, meta: Record<string, unknown>) => {
@@ -138,6 +168,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           email,
           rol: rolReal,
           esDemo: false,
+          esPro: Boolean(perfil?.es_pro),
           registradoDesde: perfil?.creado_en
             ? new Date(perfil.creado_en).toLocaleDateString("es-ES", {
                 month: "short",
@@ -261,13 +292,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 ? perfil?.nombre_completo || "Propietario"
                 : "Propietario",
             propietarioEmail: "",
-            propietarioTelefono: c.telefono_propietario_ref || undefined,
             autorizaCompartirTelefono: Boolean(c.autoriza_compartir_telefono),
             estadoContrato: c.estado === "finalizado" ? "finalizado" : "activo",
             fechaFinalizacion: c.fecha_finalizacion || undefined,
             fianzaDevueltaCompleta: c.fianza_devuelta_completa ?? undefined,
             notaCierreFianza: c.nota_cierre_fianza || undefined,
             ultimaActualizacionRenta: c.ultima_actualizacion_renta || undefined,
+            estadoInicialValidadoInquilino: Boolean(
+              c.estado_inicial_validado_inquilino
+            ),
+            estadoInicialValidadoFecha: c.estado_inicial_validado_en
+              ? new Date(String(c.estado_inicial_validado_en)).toLocaleDateString(
+                  "es-ES"
+                )
+              : undefined,
+            urlContratoPdf: c.url_contrato_pdf || undefined,
+            urlResguardoFianza: c.url_resguardo_fianza || undefined,
+            urlCertificadoEnergetico: c.url_certificado_energetico || undefined,
             inquilinoNombre:
               rolReal === "inquilino"
                 ? perfil?.nombre_completo || "Inquilino"
@@ -344,6 +385,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           : "elena.soler@ejemplo.es",
       rol,
       esDemo: true,
+      esPro: false,
       registradoDesde: "Ene 2024",
       codigoPasaporte: "TYH-REP-INQ-942B",
       presentacionInquilino:
@@ -450,12 +492,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
-  const cerrarSesion = async () => {
+  const cerrarSesion = useCallback(async () => {
     if (supabase) await supabase.auth.signOut();
     setUsuario(null);
     setViviendas([]);
     setViviendaActivaId("");
-  };
+  }, []);
+
+  // Cierre automático de sesión tras 10 minutos de inactividad (seguridad RGPD)
+  useEffect(() => {
+    if (!usuario) return;
+    const INACTIVIDAD_MS = 10 * 60 * 1000;
+    let timerId: ReturnType<typeof setTimeout>;
+
+    const reiniciarTemporizador = () => {
+      clearTimeout(timerId);
+      timerId = setTimeout(async () => {
+        await cerrarSesion();
+        if (typeof window !== "undefined") {
+          window.location.href = "/acceso?inactividad=1";
+        }
+      }, INACTIVIDAD_MS);
+    };
+
+    const eventos = ["mousemove", "keydown", "click", "scroll", "touchstart"];
+    eventos.forEach((ev) =>
+      window.addEventListener(ev, reiniciarTemporizador, { passive: true })
+    );
+    reiniciarTemporizador();
+
+    return () => {
+      clearTimeout(timerId);
+      eventos.forEach((ev) =>
+        window.removeEventListener(ev, reiniciarTemporizador)
+      );
+    };
+  }, [usuario, cerrarSesion]);
 
   const actualizarVivienda = (
     updater: (v: ViviendaContratoDemo) => ViviendaContratoDemo
@@ -782,16 +854,72 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
+  const validarEstadoInicialInquilino = async () => {
+    if (!viviendaActiva) return;
+    const fechaIso = new Date().toISOString();
+    const fechaCorta = new Date().toLocaleDateString("es-ES", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+    if (usuario && !usuario.esDemo && supabase) {
+      await supabase
+        .from("contratos")
+        .update({
+          estado_inicial_validado_inquilino: true,
+          estado_inicial_validado_en: fechaIso,
+        })
+        .eq("id", viviendaActiva.id);
+    }
+    actualizarVivienda((v) => ({
+      ...v,
+      estadoInicialValidadoInquilino: true,
+      estadoInicialValidadoFecha: fechaCorta,
+    }));
+    mostrarToast("Estado inicial validado y sellado con fecha de hoy.");
+  };
+
+  const subirDocumentoContrato = async (
+    tipo: "contrato" | "fianza" | "certificado_energetico",
+    url: string,
+    nombreArchivo: string
+  ) => {
+    if (!viviendaActiva) return;
+    if (usuario && !usuario.esDemo && supabase) {
+      const col =
+        tipo === "contrato"
+          ? { url_contrato_pdf: url }
+          : tipo === "fianza"
+          ? { url_resguardo_fianza: url, resguardo_fianza_verificado: true }
+          : { url_certificado_energetico: url };
+      await supabase.from("contratos").update(col).eq("id", viviendaActiva.id);
+    }
+    actualizarVivienda((v) => ({
+      ...v,
+      ...(tipo === "contrato"
+        ? { urlContratoPdf: url, nombreContratoPdf: nombreArchivo }
+        : tipo === "fianza"
+        ? {
+            urlResguardoFianza: url,
+            nombreResguardoFianza: nombreArchivo,
+            resguardoFianzaVerificado: true,
+          }
+        : {
+            urlCertificadoEnergetico: url,
+            nombreCertificadoEnergetico: nombreArchivo,
+          }),
+    }));
+    mostrarToast(`Documento "${nombreArchivo}" guardado y visible para tu inquilino.`);
+  };
+
   const finalizarArrendamiento = async ({
     fianzaDevueltaCompleta,
     notaCierreFianza,
     autorizaCompartirTelefono,
-    telefonoPropietario,
   }: {
     fianzaDevueltaCompleta: boolean;
     notaCierreFianza: string;
     autorizaCompartirTelefono: boolean;
-    telefonoPropietario?: string;
   }) => {
     if (!viviendaActiva) return;
     const hoyIso = new Date().toISOString().slice(0, 10);
@@ -804,9 +932,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           fianza_devuelta_completa: fianzaDevueltaCompleta,
           nota_cierre_fianza: notaCierreFianza,
           autoriza_compartir_telefono: autorizaCompartirTelefono,
-          telefono_propietario_ref: autorizaCompartirTelefono
-            ? telefonoPropietario || null
-            : null,
         })
         .eq("id", viviendaActiva.id);
     }
@@ -817,10 +942,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       fianzaDevueltaCompleta,
       notaCierreFianza,
       autorizaCompartirTelefono,
-      propietarioTelefono: autorizaCompartirTelefono
-        ? telefonoPropietario
-        : undefined,
     }));
+    mostrarToast("Arrendamiento finalizado y guardado en el historial.");
   };
 
   const crearNuevaVivienda = async ({
@@ -961,6 +1084,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       value={{
         usuario,
         cargandoDatos,
+        toastMensaje,
+        mostrarToast,
+        alternarDemoPro,
         viviendas,
         viviendaActiva,
         seleccionarVivienda,
@@ -979,6 +1105,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         simularVencimiento15Dias,
         aplicarDescuentoIncidencia,
         agregarFotoEstadoInicial,
+        validarEstadoInicialInquilino,
+        subirDocumentoContrato,
         guardarPresentacionInquilino,
         guardarSolvenciaIntegrada,
         actualizarRentaAnual,
