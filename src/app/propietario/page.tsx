@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   Building2,
   Calendar,
   Camera,
@@ -11,20 +12,62 @@ import {
   Clock,
   Copy,
   Crown,
+  Download,
+  Edit3,
+  FileText,
   Flag,
   History,
+  Info,
+  Mail,
   MessageCircle,
   Plus,
+  Share2,
+  Trash2,
   TrendingUp,
+  UserPlus,
+  Users,
   Wrench,
+  X,
   XCircle,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { useApp } from "@/components/AppContext";
+import {
+  formatearDiaPago,
+  isAndroidTwa,
+  useApp,
+} from "@/components/AppContext";
+import CuentaAjustesCard from "@/components/CuentaAjustesCard";
 import { calcularActualizacionRenta } from "@/lib/calculadora-renta-2026";
+import {
+  evaluarActualizacionRentaLegal,
+  evaluarAvisosLegalesContrato,
+  formatearFechaEs,
+} from "@/lib/legal-dates";
 import { subirImagenSeguro } from "@/lib/storage";
 
 type SubTab = "pendientes" | "historico" | "contrato" | "nuevo";
+
+function descargarPdfBase64(base64: string, filename: string) {
+  try {
+    const clean = base64.includes(",") ? base64.split(",")[1] : base64;
+    const binary = window.atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch {
+    // Silencioso
+  }
+}
 
 export default function PropietarioPage() {
   const {
@@ -37,11 +80,18 @@ export default function PropietarioPage() {
     aprobarEnviarTecnico,
     denegarIncidenciaPropietario,
     actualizarRentaAnual,
+    editarRentaYDiaPago,
+    borrarVivienda,
     finalizarArrendamiento,
+    enviarComunicacionLegal,
     crearNuevaVivienda,
+    vincularCopropietarioPorCodigo,
+    invitarParticipanteEmail,
+    mostrarToast,
   } = useApp();
 
   const [tab, setTab] = useState<SubTab>("pendientes");
+  const [enAppAndroid, setEnAppAndroid] = useState(false);
   const [accionAbierta, setAccionAbierta] = useState<
     Record<string, "tecnico" | "denegar" | null>
   >({});
@@ -49,18 +99,14 @@ export default function PropietarioPage() {
   const [textoDenegar, setTextoDenegar] = useState<Record<string, string>>({});
   const [enlaceCopiado, setEnlaceCopiado] = useState(false);
 
-  // Alta nueva vivienda (con foto + fecha inicio)
+  // Alta nueva vivienda (con foto + fecha inicio + día de pago)
   const [direccion, setDireccion] = useState("");
   const [municipio, setMunicipio] = useState("Madrid");
   const [renta, setRenta] = useState("950");
+  const [diaPagoNuevo, setDiaPagoNuevo] = useState("1");
+  const [rangoFinNuevo, setRangoFinNuevo] = useState("5");
   const [fechaInicio, setFechaInicio] = useState("2026-11-25");
   const [hoyIso, setHoyIso] = useState("2026-11-25");
-
-  useEffect(() => {
-    const hoy = new Date().toISOString().slice(0, 10);
-    setFechaInicio(hoy);
-    setHoyIso(hoy);
-  }, []);
   const [fotoPisoUrl, setFotoPisoUrl] = useState<string>(
     "/images/apartamento-editorial.jpg"
   );
@@ -69,13 +115,71 @@ export default function PropietarioPage() {
   const [tensionada, setTensionada] = useState(false);
   const [codigoCreado, setCodigoCreado] = useState<string | null>(null);
 
-  // Cierre de contrato (Mejora C)
+  // Edición manual de renta y días de pago
+  const [rentaManual, setRentaManual] = useState("");
+  const [diaPagoManual, setDiaPagoManual] = useState("5");
+  const [rangoFinManual, setRangoFinManual] = useState("");
+  const [guardandoRentaManual, setGuardandoRentaManual] = useState(false);
+
+  // Modal confirmación actualización anual legal
+  const [modalConfirmarRenta, setModalConfirmarRenta] = useState(false);
+  const [enviandoComRenta, setEnviandoComRenta] = useState(false);
+  const [enviarEmailRenta, setEnviarEmailRenta] = useState(true);
+  const [ultimoPdfRenta, setUltimoPdfRenta] = useState<{
+    base64: string;
+    filename: string;
+  } | null>(null);
+
+  // Cierre de contrato + PDF + Email (PRO)
   const [fianzaCompleta, setFianzaCompleta] = useState(true);
+  const [importeDevolver, setImporteDevolver] = useState("");
   const [notaCierre, setNotaCierre] = useState(
     "Vivienda devuelta en buen estado, se devuelve el 100 % de la fianza."
   );
+  const [estadoSuministros, setEstadoSuministros] = useState(
+    "Suministros al corriente de pago hasta la fecha de entrega de llaves."
+  );
   const [autorizaTel, setAutorizaTel] = useState(false);
+  const [generarPdfCierre, setGenerarPdfCierre] = useState(true);
+  const [enviarEmailCierre, setEnviarEmailCierre] = useState(true);
+  const [modalConfirmarCierre, setModalConfirmarCierre] = useState(false);
+  const [procesandoCierre, setProcesandoCierre] = useState(false);
+  const [ultimoPdfCierre, setUltimoPdfCierre] = useState<{
+    base64: string;
+    filename: string;
+  } | null>(null);
   const [msgContrato, setMsgContrato] = useState<string | null>(null);
+
+  // Borrar piso
+  const [modalConfirmarBorrado, setModalConfirmarBorrado] = useState(false);
+  const [borrandoPiso, setBorrandoPiso] = useState(false);
+
+  // Compartir gestión del piso (multi-inquilino y multi-propietario)
+  const [modalCompartir, setModalCompartir] = useState(false);
+  const [emailNuevoInq, setEmailNuevoInq] = useState("");
+  const [emailNuevoProp, setEmailNuevoProp] = useState("");
+  const [msgCompartir, setMsgCompartir] = useState<string | null>(null);
+  const [codigoUnirseProp, setCodigoUnirseProp] = useState("");
+  const [msgUnirseProp, setMsgUnirseProp] = useState<string | null>(null);
+
+  useEffect(() => {
+    const hoy = new Date().toISOString().slice(0, 10);
+    setFechaInicio(hoy);
+    setHoyIso(hoy);
+    setEnAppAndroid(isAndroidTwa());
+  }, []);
+
+  useEffect(() => {
+    if (!viviendaActiva) return;
+    setRentaManual(String(viviendaActiva.rentaBaseEur));
+    setDiaPagoManual(String(viviendaActiva.diaPagoMes ?? 5));
+    setRangoFinManual(
+      viviendaActiva.rangoPagoFin ? String(viviendaActiva.rangoPagoFin) : ""
+    );
+    setImporteDevolver(String(viviendaActiva.fianzaEur));
+    setUltimoPdfRenta(null);
+    setUltimoPdfCierre(null);
+  }, [viviendaActiva]);
 
   if (usuario && usuario.rol !== "propietario") {
     return (
@@ -99,19 +203,29 @@ export default function PropietarioPage() {
     );
   }
 
-  const generarUrlInvitacion = (codigo: string) => {
+  const generarUrlInvitacion = (
+    codigo: string,
+    rolDestino: "inquilino" | "propietario" = "inquilino"
+  ) => {
     const base =
       typeof window !== "undefined"
         ? window.location.origin
         : "https://techo-y-hecho.vercel.app";
-    return `${base}/acceso?modo=register&rol=inquilino&codigo=${encodeURIComponent(
+    return `${base}/acceso?modo=register&rol=${rolDestino}&codigo=${encodeURIComponent(
       codigo
     )}`;
   };
 
-  const generarWhatsappUrl = (codigo: string, aliasPiso: string) => {
-    const link = generarUrlInvitacion(codigo);
-    const texto = `Hola! Te invito a gestionar nuestro alquiler de ${aliasPiso} en Techo y Hecho. Entra en este enlace y ya te saldrá el registro preparado con el código del piso (${codigo}): ${link}`;
+  const generarWhatsappUrl = (
+    codigo: string,
+    aliasPiso: string,
+    rolDestino: "inquilino" | "propietario" = "inquilino"
+  ) => {
+    const link = generarUrlInvitacion(codigo, rolDestino);
+    const texto =
+      rolDestino === "propietario"
+        ? `Hola! Te invito a gestionar conmigo el alquiler de ${aliasPiso} en Techo y Hecho como copropietario/gestor. Código: ${codigo} · Enlace directo: ${link}`
+        : `Hola! Te invito a gestionar nuestro alquiler de ${aliasPiso} en Techo y Hecho. Entra en este enlace y ya te saldrá el registro preparado con el código del piso (${codigo}): ${link}`;
     return `https://wa.me/?text=${encodeURIComponent(texto)}`;
   };
 
@@ -134,21 +248,27 @@ export default function PropietarioPage() {
   const handleAltaVivienda = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!direccion.trim()) return;
-    const cod = await crearNuevaVivienda({
-      direccion: direccion.trim(),
-      municipio: municipio.trim() || "Madrid",
-      rentaBaseEur: Number(renta) || 950,
-      fechaInicio,
-      imagenUrl: fotoPisoUrl,
-      emailInquilino: emailInq.trim() || undefined,
-      esZonaTensionada: tensionada,
-    });
-    setCodigoCreado(cod);
-    setDireccion("");
-    setEmailInq("");
+    try {
+      const cod = await crearNuevaVivienda({
+        direccion: direccion.trim(),
+        municipio: municipio.trim() || "Madrid",
+        rentaBaseEur: Number(renta) || 950,
+        fechaInicio,
+        imagenUrl: fotoPisoUrl,
+        emailInquilino: emailInq.trim() || undefined,
+        esZonaTensionada: tensionada,
+        diaPagoMes: Number(diaPagoNuevo) || 5,
+        rangoPagoFin: rangoFinNuevo ? Number(rangoFinNuevo) : undefined,
+      });
+      setCodigoCreado(cod);
+      setDireccion("");
+      setEmailInq("");
+    } catch {
+      // Límite PRO controlado en AppContext
+    }
   };
 
-  // Cálculo de actualización anual para la vivienda activa
+  // Cálculo de actualización anual y plazos legales LAU
   const calcAnual = viviendaActiva
     ? calcularActualizacionRenta({
         rentaActualEur: viviendaActiva.rentaBaseEur,
@@ -161,12 +281,25 @@ export default function PropietarioPage() {
       })
     : null;
 
-  const cumpleAnioContrato = viviendaActiva
-    ? (new Date(hoyIso).getTime() -
-        new Date(viviendaActiva.fechaInicio).getTime()) /
-        (1000 * 60 * 60 * 24) >=
-      330
-    : false;
+  const evalRentaLegal = viviendaActiva
+    ? evaluarActualizacionRentaLegal(
+        viviendaActiva.fechaInicio,
+        viviendaActiva.ultimaActualizacionRenta || null
+      )
+    : null;
+
+  const avisosLegales = viviendaActiva
+    ? evaluarAvisosLegalesContrato({
+        fechaInicio: viviendaActiva.fechaInicio,
+        fechaFin: viviendaActiva.fechaFin || null,
+        ultimaActualizacionRenta:
+          viviendaActiva.ultimaActualizacionRenta || null,
+        tipoContrato: viviendaActiva.tipoContrato,
+        estadoContrato: viviendaActiva.estadoContrato || "activo",
+      }).filter(
+        (a) => a.destinatario === "propietario" || a.destinatario === "ambos"
+      )
+    : [];
 
   const pendientes = viviendaActiva
     ? viviendaActiva.incidencias.filter(
@@ -178,6 +311,142 @@ export default function PropietarioPage() {
         (i) => i.estado !== "pendiente_aprobacion"
       )
     : [];
+
+  const handleGuardarRentaManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!viviendaActiva) return;
+    setGuardandoRentaManual(true);
+    const res = await editarRentaYDiaPago(
+      viviendaActiva.id,
+      Number(rentaManual),
+      Number(diaPagoManual) || 5,
+      rangoFinManual ? Number(rangoFinManual) : undefined
+    );
+    setGuardandoRentaManual(false);
+    setMsgContrato(res.mensaje);
+  };
+
+  const handleConfirmarActualizacionLegal = async () => {
+    if (!calcAnual || !viviendaActiva) return;
+    await actualizarRentaAnual({
+      nuevaRentaEur: calcAnual.rentaNuevaEur,
+      porcentajeSubida: calcAnual.subidaPermitidaPct,
+      normaAplicada: calcAnual.normaAplicada,
+    });
+    setModalConfirmarRenta(false);
+    setMsgContrato(
+      `Renta actualizada legalmente a ${calcAnual.rentaNuevaEur.toFixed(
+        2
+      )} €/mes según ${calcAnual.normaAplicada}.`
+    );
+  };
+
+  const handleEnviarComunicadoRentaPro = async () => {
+    if (!viviendaActiva || !calcAnual) return;
+    if (!usuario?.esPro) {
+      mostrarToast(
+        "El comunicado legal en PDF y envío por email es una ventaja del Plan PRO."
+      );
+      return;
+    }
+    setEnviandoComRenta(true);
+    try {
+      const fechaEfecto =
+        evalRentaLegal?.proximaFechaElegible || hoyIso;
+      const res = await enviarComunicacionLegal({
+        contratoId: viviendaActiva.id,
+        tipo: "actualizacion_renta",
+        asunto: `Comunicado formal de actualización anual de renta — ${viviendaActiva.alias}`,
+        cuerpo: `Estimado/a ${viviendaActiva.inquilinoNombre},\n\nConforme al artículo 18 de la Ley de Arrendamientos Urbanos y ${calcAnual.normaAplicada}, le comunicamos la actualización anual de la renta de ${viviendaActiva.direccion}.\n\nRenta anterior: ${viviendaActiva.rentaBaseEur.toFixed(
+          2
+        )} €/mes\nIncremento aplicado: +${calcAnual.subidaPermitidaPct} %\nNueva renta mensual: ${calcAnual.rentaNuevaEur.toFixed(
+          2
+        )} €/mes\nFecha prevista de efecto: ${formatearFechaEs(fechaEfecto)}.`,
+        enviarEmail: enviarEmailRenta,
+        emailDestino: viviendaActiva.inquilinoEmail,
+        pdfNombre: `Actualizacion_Renta_${viviendaActiva.codigoVinculacion}.pdf`,
+        pdfPayload: {
+          viviendaDireccion: viviendaActiva.direccion,
+          viviendaMunicipio: viviendaActiva.municipio,
+          codigoContrato: viviendaActiva.codigoVinculacion,
+          fechaInicioContrato: viviendaActiva.fechaInicio,
+          fechaComunicacion: hoyIso,
+          fechaEfecto,
+          propietarioNombre:
+            usuario?.nombre || viviendaActiva.propietarioNombre,
+          inquilinoNombre: viviendaActiva.inquilinoNombre,
+          inquilinos:
+            viviendaActiva.inquilinos && viviendaActiva.inquilinos.length > 0
+              ? viviendaActiva.inquilinos.map((i) => ({ nombre: i.nombre }))
+              : [{ nombre: viviendaActiva.inquilinoNombre }],
+          rentaActualEur: viviendaActiva.rentaBaseEur,
+          porcentajeSubida: calcAnual.subidaPermitidaPct,
+          rentaNuevaEur: calcAnual.rentaNuevaEur,
+          indiceAplicado: `${calcAnual.subidaPermitidaPct} %`,
+          normaAplicada: calcAnual.normaAplicada,
+          diaPagoMes: viviendaActiva.diaPagoMes ?? 5,
+          rangoPagoFin: viviendaActiva.rangoPagoFin,
+          formato: "base64",
+        },
+      });
+      setMsgContrato(res.mensaje);
+      if (res.pdfBase64) {
+        const fname = `Actualizacion_Renta_${viviendaActiva.codigoVinculacion}.pdf`;
+        setUltimoPdfRenta({ base64: res.pdfBase64, filename: fname });
+        descargarPdfBase64(res.pdfBase64, fname);
+      }
+    } finally {
+      setEnviandoComRenta(false);
+    }
+  };
+
+  const handleConfirmarFinContrato = async () => {
+    if (!viviendaActiva) return;
+    setProcesandoCierre(true);
+    try {
+      const usarPro = Boolean(usuario?.esPro);
+      const res = await finalizarArrendamiento({
+        fianzaDevueltaCompleta: fianzaCompleta,
+        notaCierreFianza: notaCierre,
+        autorizaCompartirTelefono: autorizaTel,
+        generarPdf: usarPro && generarPdfCierre,
+        enviarEmailInquilino: usarPro && enviarEmailCierre,
+        estadoSuministros,
+        importeDevolverEur: fianzaCompleta
+          ? viviendaActiva.fianzaEur
+          : Number(importeDevolver) || 0,
+      });
+      setModalConfirmarCierre(false);
+      setMsgContrato(
+        res.mensaje ||
+          "Arrendamiento finalizado correctamente y guardado en el historial."
+      );
+      if (res.pdfBase64) {
+        const fname = `Fin_Contrato_${viviendaActiva.codigoVinculacion}.pdf`;
+        setUltimoPdfCierre({ base64: res.pdfBase64, filename: fname });
+        descargarPdfBase64(res.pdfBase64, fname);
+      }
+    } finally {
+      setProcesandoCierre(false);
+    }
+  };
+
+  const handleBorrarPiso = async () => {
+    if (!viviendaActiva) return;
+    setBorrandoPiso(true);
+    const res = await borrarVivienda(viviendaActiva.id);
+    setBorrandoPiso(false);
+    setModalConfirmarBorrado(false);
+    setMsgContrato(res.mensaje);
+  };
+
+  const handleUnirseCopropietario = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!codigoUnirseProp.trim()) return;
+    const res = await vincularCopropietarioPorCodigo(codigoUnirseProp);
+    setMsgUnirseProp(res.mensaje);
+    if (res.ok) setCodigoUnirseProp("");
+  };
 
   return (
     <AppShell>
@@ -265,6 +534,41 @@ export default function PropietarioPage() {
           </div>
         </div>
 
+        {/* Avisos legales previos (plazos LAU) */}
+        {viviendaActiva && tab !== "nuevo" && avisosLegales.length > 0 && (
+          <div className="space-y-2.5">
+            {avisosLegales.map((aviso) => (
+              <div
+                key={aviso.id}
+                className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                  aviso.severidad === "urgent"
+                    ? "bg-red-50 border-red-200 text-red-950"
+                    : aviso.severidad === "warning"
+                    ? "bg-amber-50 border-amber-200 text-amber-950"
+                    : "bg-sky-50 border-sky-200 text-sky-950"
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block">{aviso.titulo}</strong>
+                    <p className="mt-0.5 leading-relaxed">{aviso.mensaje}</p>
+                  </div>
+                </div>
+                {tab !== "contrato" && (
+                  <button
+                    type="button"
+                    onClick={() => setTab("contrato")}
+                    className="btn-press shrink-0 px-3.5 py-2 rounded-xl bg-white/80 hover:bg-white text-primary font-bold border border-black/10"
+                  >
+                    Ir a Renta y Cierre
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Estado vacío elegante si es un propietario nuevo sin pisos aún */}
         {!viviendaActiva && tab !== "nuevo" && (
           <div className="bg-surface-container-lowest rounded-2xl overflow-hidden border border-outline-variant/40 shadow-sm grid grid-cols-1 md:grid-cols-12">
@@ -287,7 +591,7 @@ export default function PropietarioPage() {
                 contrato y te generaremos un enlace de <strong>WhatsApp</strong>{" "}
                 para que tu inquilino se vincule con el código ya rellenado.
               </p>
-              <div>
+              <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
                   onClick={() => setTab("nuevo")}
@@ -301,9 +605,9 @@ export default function PropietarioPage() {
           </div>
         )}
 
-        {/* Barra destacada con Código + WhatsApp directo al inquilino */}
+        {/* Barra destacada con Código + WhatsApp + Compartir gestión + Borrar piso */}
         {viviendaActiva && tab !== "nuevo" && (
-          <div className="bg-surface-container-lowest rounded-2xl p-4 sm:p-5 border border-outline-variant/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="bg-surface-container-lowest rounded-2xl p-4 sm:p-5 border border-outline-variant/50 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <img
                 src={viviendaActiva.imagenUrl}
@@ -319,8 +623,12 @@ export default function PropietarioPage() {
                     {viviendaActiva.codigoVinculacion}
                   </span>
                   <span className="text-xs text-on-surface-variant">
-                    · {viviendaActiva.rentaBaseEur.toFixed(2)} €/mes · Inicio{" "}
-                    {viviendaActiva.fechaInicio}
+                    · {viviendaActiva.rentaBaseEur.toFixed(2)} €/mes ·{" "}
+                    {formatearDiaPago(
+                      viviendaActiva.diaPagoMes,
+                      viviendaActiva.rangoPagoFin
+                    )}{" "}
+                    · Inicio {viviendaActiva.fechaInicio}
                   </span>
                 </div>
               </div>
@@ -334,10 +642,10 @@ export default function PropietarioPage() {
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="btn-press px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                className="btn-press px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
               >
                 <MessageCircle className="w-4 h-4" />
-                Enviar por WhatsApp
+                WhatsApp
               </a>
               <button
                 type="button"
@@ -348,7 +656,7 @@ export default function PropietarioPage() {
                   setEnlaceCopiado(true);
                   setTimeout(() => setEnlaceCopiado(false), 2000);
                 }}
-                className="btn-press px-3.5 py-2.5 rounded-xl bg-surface-container text-primary text-xs font-semibold inline-flex items-center gap-1.5"
+                className="btn-press px-3 py-2.5 rounded-xl bg-surface-container text-primary text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 {enlaceCopiado ? (
                   <>
@@ -358,9 +666,20 @@ export default function PropietarioPage() {
                 ) : (
                   <>
                     <Copy className="w-3.5 h-3.5" />
-                    Copiar enlace
+                    Enlace
                   </>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalCompartir(true);
+                  setMsgCompartir(null);
+                }}
+                className="btn-press px-3.5 py-2.5 rounded-xl bg-secondary-container/80 hover:bg-secondary-container text-on-secondary-container text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                Compartir gestión
               </button>
             </div>
           </div>
@@ -444,7 +763,8 @@ export default function PropietarioPage() {
                       onClick={() =>
                         setAccionAbierta((prev) => ({
                           ...prev,
-                          [inc.id]: prev[inc.id] === "tecnico" ? null : "tecnico",
+                          [inc.id]:
+                            prev[inc.id] === "tecnico" ? null : "tecnico",
                         }))
                       }
                       className="btn-press px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center gap-1.5"
@@ -458,7 +778,8 @@ export default function PropietarioPage() {
                       onClick={() =>
                         setAccionAbierta((prev) => ({
                           ...prev,
-                          [inc.id]: prev[inc.id] === "denegar" ? null : "denegar",
+                          [inc.id]:
+                            prev[inc.id] === "denegar" ? null : "denegar",
                         }))
                       }
                       className="btn-press px-4 py-2.5 rounded-xl bg-red-50 text-red-800 border border-red-200 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-red-100"
@@ -492,7 +813,10 @@ export default function PropietarioPage() {
                             textoTecnico[inc.id] ??
                               "Envío a mi técnico mañana entre 10:00 y 12:00."
                           );
-                          setAccionAbierta((prev) => ({ ...prev, [inc.id]: null }));
+                          setAccionAbierta((prev) => ({
+                            ...prev,
+                            [inc.id]: null,
+                          }));
                         }}
                         className="btn-press px-4 py-2.5 rounded-xl bg-secondary text-on-secondary text-xs font-bold"
                       >
@@ -525,7 +849,10 @@ export default function PropietarioPage() {
                             textoDenegar[inc.id] ??
                               "Pequeña reparación por desgaste ordinario (Art. 21.4 LAU)."
                           );
-                          setAccionAbierta((prev) => ({ ...prev, [inc.id]: null }));
+                          setAccionAbierta((prev) => ({
+                            ...prev,
+                            [inc.id]: null,
+                          }));
                         }}
                         className="btn-press px-4 py-2.5 rounded-xl bg-error text-white text-xs font-bold"
                       >
@@ -589,147 +916,431 @@ export default function PropietarioPage() {
           </div>
         )}
 
-        {/* SUBMENÚ 3: ACTUALIZACIÓN ANUAL DE RENTA Y FINALIZAR ARRENDAMIENTO */}
+        {/* SUBMENÚ 3: RENTA, EDICIÓN MANUAL, FIN DE CONTRATO Y BORRAR PISO */}
         {viviendaActiva && tab === "contrato" && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-enter">
-            {/* Actualización anual del alquiler */}
-            <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-secondary">
-                <TrendingUp className="w-4 h-4" />
-                Actualización anual del alquiler
-              </div>
-              <p className="text-xs text-on-surface-variant leading-relaxed">
-                Fecha de firma:{" "}
-                <strong className="text-primary">
-                  {viviendaActiva.fechaInicio}
-                </strong>
-                .{" "}
-                {cumpleAnioContrato
-                  ? "Ya corresponde revisión anual según el aniversario del contrato."
-                  : "Aún no ha pasado un año desde la firma, pero puedes consultar el importe máximo legal."}
-              </p>
-
-              {calcAnual && (
-                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1 text-xs">
-                  <div className="flex justify-between items-baseline">
-                    <span className="font-semibold text-emerald-900">
-                      Nueva renta máxima legal (RDL 29/2026)
-                    </span>
-                    <span className="font-editorial text-2xl text-emerald-950">
-                      {calcAnual.rentaNuevaEur.toFixed(2)} €
-                    </span>
-                  </div>
-                  <p className="text-emerald-800">
-                    +{calcAnual.subidaPermitidaPct} % (+
-                    {calcAnual.incrementoMensualEur.toFixed(2)} €/mes)
-                  </p>
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={viviendaActiva.estadoContrato === "finalizado"}
-                onClick={async () => {
-                  if (!calcAnual) return;
-                  await actualizarRentaAnual({
-                    nuevaRentaEur: calcAnual.rentaNuevaEur,
-                    porcentajeSubida: calcAnual.subidaPermitidaPct,
-                    normaAplicada: calcAnual.normaAplicada,
-                  });
-                  setMsgContrato(
-                    `Renta actualizada a ${calcAnual.rentaNuevaEur.toFixed(
-                      2
-                    )} €/mes según ${calcAnual.normaAplicada}.`
-                  );
-                }}
-                className="btn-press w-full py-3 rounded-xl bg-primary text-on-primary text-xs font-bold disabled:opacity-50"
-              >
-                Aplicar actualización anual legal
-              </button>
-            </div>
-
-            {/* Finalizar arrendamiento + Fianza + Permiso teléfono (Mejora C) */}
-            <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-error">
-                <Flag className="w-4 h-4" />
-                Finalizar arrendamiento y cierre de fianza
-              </div>
-
-              {viviendaActiva.estadoContrato === "finalizado" ? (
-                <div className="p-4 rounded-xl bg-surface-container-low text-xs space-y-1">
-                  <strong className="text-primary block">
-                    Contrato finalizado el {viviendaActiva.fechaFinalizacion}
-                  </strong>
-                  <p className="text-on-surface-variant">
-                    {viviendaActiva.notaCierreFianza}
-                  </p>
-                  {viviendaActiva.autorizaCompartirTelefono && (
-                    <p className="text-secondary font-semibold">
-                      Teléfono de referencia autorizado en el Pasaporte del
-                      inquilino.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-3 text-xs">
-                  <label className="flex items-center gap-2 cursor-pointer text-primary font-medium">
-                    <input
-                      type="checkbox"
-                      checked={fianzaCompleta}
-                      onChange={(e) => setFianzaCompleta(e.target.checked)}
-                    />
-                    Devolución íntegra de la fianza ({viviendaActiva.fianzaEur} €)
-                  </label>
-
-                  <input
-                    type="text"
-                    value={notaCierre}
-                    onChange={(e) => setNotaCierre(e.target.value)}
-                    placeholder="Nota breve de entrega de llaves y fianza"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-xs text-primary"
-                  />
-
-                  <div className="p-3.5 rounded-xl bg-surface-container-low space-y-2">
-                    <label className="flex items-start gap-2 cursor-pointer text-primary font-semibold">
-                      <input
-                        type="checkbox"
-                        checked={autorizaTel}
-                        onChange={(e) => setAutorizaTel(e.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        Autorizo indicar en el Pasaporte del inquilino que
-                        aceptaría ponerme en contacto como referencia (sin
-                        mostrar mi teléfono públicamente)
-                      </span>
-                    </label>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await finalizarArrendamiento({
-                        fianzaDevueltaCompleta: fianzaCompleta,
-                        notaCierreFianza: notaCierre,
-                        autorizaCompartirTelefono: autorizaTel,
-                      });
-                      setMsgContrato(
-                        "Arrendamiento finalizado correctamente y guardado en el historial."
-                      );
-                    }}
-                    className="btn-press w-full py-3 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold"
-                  >
-                    Dar por finalizado el arrendamiento
-                  </button>
-                </div>
-              )}
-            </div>
-
+          <div className="space-y-6 animate-enter">
             {msgContrato && (
-              <div className="md:col-span-2 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 font-semibold">
-                {msgContrato}
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 font-semibold flex items-center justify-between gap-3">
+                <span>{msgContrato}</span>
+                <button
+                  type="button"
+                  onClick={() => setMsgContrato(null)}
+                  className="underline shrink-0"
+                >
+                  Cerrar
+                </button>
               </div>
             )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* 1. Actualización anual legal (BLOQUEADA si no cumple 1 año + modal confirmación + PDF PRO) */}
+              <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-secondary">
+                  <TrendingUp className="w-4 h-4" />
+                  Actualización anual legal del alquiler
+                </div>
+
+                {evalRentaLegal && (
+                  <div
+                    className={`p-3.5 rounded-xl text-xs leading-relaxed border ${
+                      evalRentaLegal.puedeAplicarHoy
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                        : "bg-amber-50 border-amber-200 text-amber-950"
+                    }`}
+                  >
+                    <strong className="block mb-0.5">
+                      {evalRentaLegal.puedeAplicarHoy
+                        ? "Anualidad cumplida: actualización permitida"
+                        : `Botón bloqueado hasta el ${formatearFechaEs(
+                            evalRentaLegal.proximaFechaElegible
+                          )}`}
+                    </strong>
+                    {evalRentaLegal.motivo}
+                  </div>
+                )}
+
+                {calcAnual && (
+                  <div className="p-4 rounded-xl bg-surface-container-low border border-outline-variant/40 space-y-1 text-xs">
+                    <div className="flex justify-between items-baseline">
+                      <span className="font-semibold text-primary">
+                        Nueva renta máxima legal (RDL 29/2026)
+                      </span>
+                      <span className="font-editorial text-2xl text-primary">
+                        {calcAnual.rentaNuevaEur.toFixed(2)} €
+                      </span>
+                    </div>
+                    <p className="text-on-surface-variant">
+                      +{calcAnual.subidaPermitidaPct} % (+
+                      {calcAnual.incrementoMensualEur.toFixed(2)} €/mes) · Base
+                      actual: {viviendaActiva.rentaBaseEur.toFixed(2)} €/mes
+                    </p>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={
+                    viviendaActiva.estadoContrato === "finalizado" ||
+                    !evalRentaLegal?.puedeAplicarHoy
+                  }
+                  onClick={() => setModalConfirmarRenta(true)}
+                  className="btn-press w-full py-3 rounded-xl bg-primary text-on-primary text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {evalRentaLegal?.puedeAplicarHoy
+                    ? "Aplicar actualización anual legal"
+                    : `Disponible a partir del ${
+                        evalRentaLegal
+                          ? formatearFechaEs(evalRentaLegal.proximaFechaElegible)
+                          : "aniversario"
+                      }`}
+                </button>
+
+                {/* Comunicado formal PDF + Email (PRO) */}
+                <div className="pt-3 border-t border-outline-variant/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-primary inline-flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-secondary" />
+                      Comunicado legal en PDF al inquilino
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
+                      PRO
+                    </span>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={enviarEmailRenta}
+                      onChange={(e) => setEnviarEmailRenta(e.target.checked)}
+                    />
+                    Enviar también por email a{" "}
+                    <strong className="text-primary">
+                      {viviendaActiva.inquilinoEmail || "inquilino (sin email)"}
+                    </strong>
+                  </label>
+
+                  {usuario?.esPro ? (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={enviandoComRenta}
+                        onClick={handleEnviarComunicadoRentaPro}
+                        className="btn-press flex-1 py-2.5 px-3.5 rounded-xl bg-secondary text-on-secondary text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        {enviandoComRenta
+                          ? "Generando PDF..."
+                          : "Generar PDF y enviar comunicado"}
+                      </button>
+                      {ultimoPdfRenta && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            descargarPdfBase64(
+                              ultimoPdfRenta.base64,
+                              ultimoPdfRenta.filename
+                            )
+                          }
+                          className="btn-press px-3 py-2.5 rounded-xl bg-surface-container text-primary text-xs font-semibold inline-flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          PDF
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-[11px] text-amber-950 flex items-center justify-between gap-2">
+                      <span>
+                        Genera el PDF oficial y envíalo al email del inquilino
+                        con el Plan PRO.
+                      </span>
+                      {!enAppAndroid && (
+                        <Link
+                          href="/planes"
+                          className="font-bold text-primary underline shrink-0"
+                        >
+                          Ver PRO
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 2. Edición manual de renta y días de pago (SIEMPRE DISPONIBLE con aviso legal) */}
+              <form
+                onSubmit={handleGuardarRentaManual}
+                className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+                  <Edit3 className="w-4 h-4 text-secondary" />
+                  Editar renta y días de pago manualmente
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 leading-relaxed flex items-start gap-2">
+                  <Info className="w-4 h-4 shrink-0 mt-0.5 text-sky-700" />
+                  <div>
+                    <strong className="block">
+                      Aviso legal (Art. 18 LAU):
+                    </strong>
+                    Esta edición sirve para <strong>corregir errores</strong> o
+                    reflejar un acuerdo pactado. Recuerda que por ley la renta
+                    solo puede subirse <strong>una vez al año</strong> al
+                    cumplirse la anualidad del contrato, con preaviso de 1 mes y
+                    respetando el tope legal vigente.
+                  </div>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-primary">
+                      Renta mensual actual (€)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="1"
+                      required
+                      value={rentaManual}
+                      onChange={(e) => setRentaManual(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="font-semibold text-primary">
+                        Día de pago (del 1 al 28)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="28"
+                        required
+                        value={diaPagoManual}
+                        onChange={(e) => setDiaPagoManual(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="font-semibold text-primary">
+                        Hasta día (opcional)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="28"
+                        placeholder="Ej. 5"
+                        value={rangoFinManual}
+                        onChange={(e) => setRangoFinManual(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-outline">
+                    Ejemplo: si el pago es «del día 1 al 5», pon 1 y 5. Si es un
+                    día fijo, deja «Hasta día» vacío.
+                  </p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={guardandoRentaManual}
+                  className="btn-press w-full py-3 rounded-xl bg-primary text-on-primary text-xs font-bold disabled:opacity-50"
+                >
+                  {guardandoRentaManual
+                    ? "Guardando cambios..."
+                    : "Guardar renta y días de pago"}
+                </button>
+              </form>
+
+              {/* 3. Finalizar arrendamiento + Documento PDF y envío por email (PRO) */}
+              <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-error">
+                    <Flag className="w-4 h-4" />
+                    Finalizar arrendamiento y liquidación de fianza
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
+                    PDF PRO
+                  </span>
+                </div>
+
+                {viviendaActiva.estadoContrato === "finalizado" ? (
+                  <div className="p-4 rounded-xl bg-surface-container-low text-xs space-y-2">
+                    <strong className="text-primary block">
+                      Contrato finalizado el {viviendaActiva.fechaFinalizacion}
+                    </strong>
+                    <p className="text-on-surface-variant">
+                      {viviendaActiva.notaCierreFianza}
+                    </p>
+                    {viviendaActiva.autorizaCompartirTelefono && (
+                      <p className="text-secondary font-semibold">
+                        Teléfono de referencia autorizado en el Pasaporte del
+                        inquilino.
+                      </p>
+                    )}
+                    {ultimoPdfCierre && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          descargarPdfBase64(
+                            ultimoPdfCierre.base64,
+                            ultimoPdfCierre.filename
+                          )
+                        }
+                        className="btn-press mt-2 px-3.5 py-2 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Descargar documento de fin de contrato (PDF)
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-3 text-xs">
+                    <label className="flex items-center gap-2 cursor-pointer text-primary font-medium">
+                      <input
+                        type="checkbox"
+                        checked={fianzaCompleta}
+                        onChange={(e) => setFianzaCompleta(e.target.checked)}
+                      />
+                      Devolución íntegra de la fianza ({viviendaActiva.fianzaEur}{" "}
+                      €)
+                    </label>
+
+                    {!fianzaCompleta && (
+                      <div className="space-y-1">
+                        <label className="font-semibold text-primary">
+                          Importe de fianza a devolver (€)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={viviendaActiva.fianzaEur}
+                          value={importeDevolver}
+                          onChange={(e) => setImporteDevolver(e.target.value)}
+                          className="w-full px-3.5 py-2 rounded-xl bg-surface-container-low text-xs text-primary"
+                        />
+                      </div>
+                    )}
+
+                    <input
+                      type="text"
+                      value={notaCierre}
+                      onChange={(e) => setNotaCierre(e.target.value)}
+                      placeholder="Nota breve de entrega de llaves y fianza"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-xs text-primary"
+                    />
+
+                    <input
+                      type="text"
+                      value={estadoSuministros}
+                      onChange={(e) => setEstadoSuministros(e.target.value)}
+                      placeholder="Estado de suministros (luz, agua, gas)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-xs text-primary"
+                    />
+
+                    <div className="p-3 rounded-xl bg-surface-container-low space-y-2">
+                      <label className="flex items-start gap-2 cursor-pointer text-primary font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={autorizaTel}
+                          onChange={(e) => setAutorizaTel(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          Autorizo indicar en el Pasaporte del inquilino que
+                          aceptaría dar referencias (sin mostrar mi teléfono)
+                        </span>
+                      </label>
+
+                      {usuario?.esPro ? (
+                        <div className="pt-2 border-t border-outline-variant/30 space-y-1.5">
+                          <label className="flex items-center gap-2 cursor-pointer text-primary font-semibold">
+                            <input
+                              type="checkbox"
+                              checked={generarPdfCierre}
+                              onChange={(e) =>
+                                setGenerarPdfCierre(e.target.checked)
+                              }
+                            />
+                            Generar PDF oficial de fin de contrato para firma
+                            (PRO)
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer text-primary">
+                            <input
+                              type="checkbox"
+                              checked={enviarEmailCierre}
+                              onChange={(e) =>
+                                setEnviarEmailCierre(e.target.checked)
+                              }
+                            />
+                            Enviar PDF por email al inquilino (
+                            {viviendaActiva.inquilinoEmail || "sin email"})
+                          </label>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-amber-900 bg-amber-50 p-2 rounded-lg border border-amber-200">
+                          Con <strong>Plan PRO</strong> puedes redactar y
+                          descargar automáticamente el PDF de fin de contrato y
+                          enviarlo por email al inquilino para firmar.
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setModalConfirmarCierre(true)}
+                      className="btn-press w-full py-3 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold"
+                    >
+                      Dar por finalizado el arrendamiento
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Borrar vivienda (solo si NO tiene contrato activo) */}
+              <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 flex flex-col justify-between gap-4">
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-red-800">
+                    <Trash2 className="w-4 h-4" />
+                    Eliminar esta vivienda
+                  </div>
+                  <p className="text-xs text-on-surface-variant leading-relaxed">
+                    Para proteger el historial legal y los recibos del
+                    inquilino, solo puedes borrar una vivienda cuando{" "}
+                    <strong className="text-primary">
+                      no tiene ningún contrato activo
+                    </strong>
+                    .
+                  </p>
+                  {viviendaActiva.estadoContrato !== "finalizado" ? (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                      <strong>Vivienda protegida:</strong> «
+                      {viviendaActiva.alias}» tiene un contrato activo. Si
+                      quieres eliminarla, primero debes{" "}
+                      <strong>dar por finalizado el arrendamiento</strong> en el
+                      recuadro contiguo.
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                      El contrato de «{viviendaActiva.alias}» ya está
+                      finalizado. Puedes eliminar esta vivienda de tu panel si
+                      lo deseas.
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={viviendaActiva.estadoContrato !== "finalizado"}
+                  onClick={() => setModalConfirmarBorrado(true)}
+                  className="btn-press w-full py-3 rounded-xl bg-red-50 hover:bg-red-100 text-red-800 border border-red-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Eliminar vivienda «{viviendaActiva.alias}»
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -745,9 +1356,10 @@ export default function PropietarioPage() {
             </h2>
             <p className="text-sm text-primary-fixed-dim leading-relaxed">
               Tu primera vivienda es <strong>gratis para siempre</strong>. Para
-              gestionar 2 o más pisos en alquiler, acceder al{" "}
-              <strong>Catálogo de Inquilinos Verificados</strong> y analizar
-              contratos/fianzas/CEE con IA, activa la versión Pro.
+              gestionar 2 o más pisos en alquiler (propios o compartidos),
+              generar documentos legales en PDF y acceder al{" "}
+              <strong>Catálogo de Inquilinos Verificados</strong>, activa el
+              Plan PRO (0,99 €/mes los 3 primeros meses, después 2,99 €/mes).
             </p>
             <div className="flex flex-wrap gap-3">
               <Link
@@ -755,7 +1367,7 @@ export default function PropietarioPage() {
                 className="btn-press px-6 py-3 rounded-xl bg-surface text-primary text-xs font-bold inline-flex items-center gap-2"
               >
                 <Crown className="w-4 h-4 text-amber-700" />
-                Ver Plan Pro (Stripe preparado)
+                {enAppAndroid ? "Ver detalles del Plan PRO" : "Activar Plan PRO"}
               </Link>
               {usuario?.esDemo && (
                 <button
@@ -768,140 +1380,507 @@ export default function PropietarioPage() {
               )}
             </div>
           </div>
-        ) : tab === "nuevo" && (
-          <form
-            onSubmit={handleAltaVivienda}
-            className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 shadow-xs space-y-5 max-w-2xl animate-enter"
-          >
-            <h2 className="font-editorial text-2xl text-primary">
-              Añadir vivienda y generar invitación por WhatsApp
-            </h2>
+        ) : (
+          tab === "nuevo" && (
+            <div className="space-y-6 max-w-2xl animate-enter">
+              <form
+                onSubmit={handleAltaVivienda}
+                className="bg-surface-container-lowest rounded-2xl p-6 sm:p-8 border border-outline-variant/40 shadow-xs space-y-5"
+              >
+                <h2 className="font-editorial text-2xl text-primary">
+                  Añadir vivienda y generar invitación por WhatsApp
+                </h2>
 
-            {/* Foto personalizable del piso */}
-            <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-xl bg-surface-container-low">
-              <img
-                src={fotoPisoUrl}
-                alt="Vista previa vivienda"
-                className="w-32 h-24 rounded-xl object-cover border border-outline-variant"
-              />
-              <div className="space-y-2 text-center sm:text-left">
-                <p className="text-xs font-semibold text-primary">
-                  Foto de la vivienda
-                </p>
-                <label className="btn-press inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-surface-container-lowest border border-outline-variant text-xs font-semibold text-primary cursor-pointer">
-                  <Camera className="w-4 h-4 text-secondary" />
-                  {subiendoFoto ? "Subiendo foto..." : "Cambiar foto del piso"}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFotoPiso}
-                    className="hidden"
+                {/* Foto personalizable del piso */}
+                <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-xl bg-surface-container-low">
+                  <img
+                    src={fotoPisoUrl}
+                    alt="Vista previa vivienda"
+                    className="w-32 h-24 rounded-xl object-cover border border-outline-variant"
                   />
-                </label>
-              </div>
-            </div>
+                  <div className="space-y-2 text-center sm:text-left">
+                    <p className="text-xs font-semibold text-primary">
+                      Foto de la vivienda
+                    </p>
+                    <label className="btn-press inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-surface-container-lowest border border-outline-variant text-xs font-semibold text-primary cursor-pointer">
+                      <Camera className="w-4 h-4 text-secondary" />
+                      {subiendoFoto
+                        ? "Subiendo foto..."
+                        : "Cambiar foto del piso"}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleFotoPiso}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-semibold text-primary">
-                Dirección de la vivienda
-              </label>
-              <input
-                type="text"
-                required
-                value={direccion}
-                onChange={(e) => setDireccion(e.target.value)}
-                placeholder="Ej. C/ Serrano 82, 2º Izq"
-                className="w-full px-4 py-3 rounded-xl bg-surface-container-low text-sm text-primary"
-              />
-            </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-primary">
+                    Dirección de la vivienda
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={direccion}
+                    onChange={(e) => setDireccion(e.target.value)}
+                    placeholder="Ej. C/ Serrano 82, 2º Izq"
+                    className="w-full px-4 py-3 rounded-xl bg-surface-container-low text-sm text-primary"
+                  />
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-primary">
-                  Municipio
-                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-primary">
+                      Municipio
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={municipio}
+                      onChange={(e) => setMunicipio(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-primary">
+                      Renta mensual (€)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      value={renta}
+                      onChange={(e) => setRenta(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-primary inline-flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5 text-secondary" />
+                      Inicio contrato
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={fechaInicio}
+                      onChange={(e) => setFechaInicio(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-primary">
+                      Día inicio de pago (1-28)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="28"
+                      value={diaPagoNuevo}
+                      onChange={(e) => setDiaPagoNuevo(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-semibold text-primary">
+                      Hasta día (opcional)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="28"
+                      value={rangoFinNuevo}
+                      onChange={(e) => setRangoFinNuevo(e.target.value)}
+                      placeholder="Ej. 5"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+                </div>
+
                 <input
-                  type="text"
-                  required
-                  value={municipio}
-                  onChange={(e) => setMunicipio(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                  type="email"
+                  value={emailInq}
+                  onChange={(e) => setEmailInq(e.target.value)}
+                  placeholder="Email del inquilino (opcional)"
+                  className="w-full px-4 py-3 rounded-xl bg-surface-container-low text-sm text-primary"
                 />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-primary">
-                  Renta mensual (€)
+
+                <label className="flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={tensionada}
+                    onChange={(e) => setTensionada(e.target.checked)}
+                  />
+                  Vivienda en zona tensionada
                 </label>
-                <input
-                  type="number"
-                  required
-                  value={renta}
-                  onChange={(e) => setRenta(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-primary inline-flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5 text-secondary" />
-                  Inicio contrato
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={fechaInicio}
-                  onChange={(e) => setFechaInicio(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
-                />
-              </div>
-            </div>
 
-            <input
-              type="email"
-              value={emailInq}
-              onChange={(e) => setEmailInq(e.target.value)}
-              placeholder="Email del inquilino (opcional)"
-              className="w-full px-4 py-3 rounded-xl bg-surface-container-low text-sm text-primary"
-            />
-
-            <label className="flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
-              <input
-                type="checkbox"
-                checked={tensionada}
-                onChange={(e) => setTensionada(e.target.checked)}
-              />
-              Vivienda en zona tensionada
-            </label>
-
-            <button
-              type="submit"
-              className="btn-press w-full py-3.5 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2"
-            >
-              <Building2 className="w-4 h-4" />
-              Crear vivienda y generar enlace para WhatsApp
-            </button>
-
-            {codigoCreado && (
-              <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-3">
-                <p className="text-xs text-emerald-950">
-                  ¡Vivienda creada! Código:{" "}
-                  <strong className="font-mono text-sm">{codigoCreado}</strong>.
-                  Envíaselo ahora a tu inquilino para que le abra el registro ya
-                  preparado:
-                </p>
-                <a
-                  href={generarWhatsappUrl(codigoCreado, direccion || municipio)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn-press inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
+                <button
+                  type="submit"
+                  className="btn-press w-full py-3.5 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2"
                 >
-                  <MessageCircle className="w-4 h-4" />
-                  Mandar enlace y código por WhatsApp
-                </a>
+                  <Building2 className="w-4 h-4" />
+                  Crear vivienda y generar enlace para WhatsApp
+                </button>
+
+                {codigoCreado && (
+                  <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-3">
+                    <p className="text-xs text-emerald-950">
+                      ¡Vivienda creada! Código:{" "}
+                      <strong className="font-mono text-sm">
+                        {codigoCreado}
+                      </strong>
+                      . Envíaselo ahora a tu inquilino para que le abra el
+                      registro ya preparado:
+                    </p>
+                    <a
+                      href={generarWhatsappUrl(
+                        codigoCreado,
+                        direccion || municipio
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-press inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      Mandar enlace y código por WhatsApp
+                    </a>
+                  </div>
+                )}
+              </form>
+
+              {/* Unirse a vivienda compartida como copropietario */}
+              <form
+                onSubmit={handleUnirseCopropietario}
+                className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-3"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-secondary">
+                  <Users className="w-4 h-4" />
+                  ¿Te han invitado como copropietario o gestor?
+                </div>
+                <p className="text-xs text-on-surface-variant">
+                  Introduce el código de copropietario (ej.{" "}
+                  <code className="font-mono">CO-MAD-2026-B</code>) para
+                  gestionar una vivienda compartida. Recuerda que gestionar más
+                  de 1 piso requiere Plan PRO.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={codigoUnirseProp}
+                    onChange={(e) =>
+                      setCodigoUnirseProp(e.target.value.toUpperCase())
+                    }
+                    placeholder="Código de copropietario (CO-...)"
+                    className="flex-1 px-4 py-2.5 rounded-xl bg-surface-container-low text-xs font-mono uppercase text-primary"
+                  />
+                  <button
+                    type="submit"
+                    className="btn-press px-5 py-2.5 rounded-xl bg-secondary text-on-secondary text-xs font-bold"
+                  >
+                    Vincular piso compartido
+                  </button>
+                </div>
+                {msgUnirseProp && (
+                  <p className="text-xs font-semibold text-primary">
+                    {msgUnirseProp}
+                  </p>
+                )}
+              </form>
+            </div>
+          )
+        )}
+
+        {/* Ajustes de cuenta: push, email y baja con doble confirmación */}
+        <CuentaAjustesCard />
+      </div>
+
+      {/* MODAL 1: CONFIRMACIÓN DE ACTUALIZACIÓN ANUAL LEGAL */}
+      {modalConfirmarRenta && calcAnual && viviendaActiva && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest rounded-2xl max-w-md w-full p-6 border border-outline-variant/50 shadow-xl space-y-4 animate-enter">
+            <div className="flex items-start justify-between">
+              <h3 className="font-editorial text-2xl text-primary font-normal">
+                Confirmar actualización anual
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalConfirmarRenta(false)}
+                className="p-1 text-outline hover:text-primary"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-on-surface-variant leading-relaxed">
+              Vas a actualizar la renta oficial de{" "}
+              <strong className="text-primary">{viviendaActiva.alias}</strong>{" "}
+              de{" "}
+              <strong className="text-primary">
+                {viviendaActiva.rentaBaseEur.toFixed(2)} €
+              </strong>{" "}
+              a{" "}
+              <strong className="text-emerald-800">
+                {calcAnual.rentaNuevaEur.toFixed(2)} €/mes
+              </strong>{" "}
+              (+{calcAnual.subidaPermitidaPct} % según {calcAnual.normaAplicada}
+              ). Recuerda avisar por escrito al inquilino antes de cobrar el
+              nuevo importe.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalConfirmarRenta(false)}
+                className="btn-press px-4 py-2.5 rounded-xl bg-surface-container-low text-primary text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmarActualizacionLegal}
+                className="btn-press px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold"
+              >
+                Sí, aplicar actualización
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: CONFIRMACIÓN DE FIN DE CONTRATO */}
+      {modalConfirmarCierre && viviendaActiva && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest rounded-2xl max-w-md w-full p-6 border border-outline-variant/50 shadow-xl space-y-4 animate-enter">
+            <div className="flex items-start justify-between">
+              <h3 className="font-editorial text-2xl text-primary font-normal">
+                ¿Finalizar este contrato?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalConfirmarCierre(false)}
+                className="p-1 text-outline hover:text-primary"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-on-surface-variant leading-relaxed">
+              El contrato de{" "}
+              <strong className="text-primary">{viviendaActiva.alias}</strong>{" "}
+              pasará a estado <strong>finalizado</strong>.{" "}
+              {usuario?.esPro && generarPdfCierre
+                ? "Se generará además el documento PDF oficial de fin de contrato y liquidación de fianza" +
+                  (enviarEmailCierre
+                    ? " y se enviará al correo del inquilino."
+                    : ".")
+                : ""}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalConfirmarCierre(false)}
+                className="btn-press px-4 py-2.5 rounded-xl bg-surface-container-low text-primary text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={procesandoCierre}
+                onClick={handleConfirmarFinContrato}
+                className="btn-press px-4 py-2.5 rounded-xl bg-red-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                {procesandoCierre
+                  ? "Finalizando..."
+                  : "Confirmar fin de contrato"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: CONFIRMACIÓN DE BORRAR VIVIENDA */}
+      {modalConfirmarBorrado && viviendaActiva && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest rounded-2xl max-w-md w-full p-6 border border-outline-variant/50 shadow-xl space-y-4 animate-enter">
+            <h3 className="font-editorial text-2xl text-primary font-normal">
+              ¿Eliminar «{viviendaActiva.alias}»?
+            </h3>
+            <p className="text-xs text-on-surface-variant leading-relaxed">
+              Esta acción borrará la vivienda y su contrato finalizado de tu
+              panel de forma permanente.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalConfirmarBorrado(false)}
+                className="btn-press px-4 py-2.5 rounded-xl bg-surface-container-low text-primary text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={borrandoPiso}
+                onClick={handleBorrarPiso}
+                className="btn-press px-4 py-2.5 rounded-xl bg-red-700 text-white text-xs font-bold disabled:opacity-50"
+              >
+                {borrandoPiso ? "Eliminando..." : "Eliminar vivienda"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: COMPARTIR GESTIÓN DEL PISO (MULTI-INQUILINO Y MULTI-PROPIETARIO) */}
+      {modalCompartir && viviendaActiva && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-surface-container-lowest rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 border border-outline-variant/50 shadow-xl space-y-5 animate-enter">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-secondary">
+                  Gestión compartida · {viviendaActiva.alias}
+                </span>
+                <h3 className="font-editorial text-2xl text-primary font-normal">
+                  Invitar inquilinos y copropietarios
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalCompartir(false)}
+                className="p-1 text-outline hover:text-primary"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {msgCompartir && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 font-semibold">
+                {msgCompartir}
               </div>
             )}
-          </form>
-        )}
-      </div>
+
+            {/* Bloque Multi-Inquilino */}
+            <div className="p-4 rounded-xl bg-surface-container-low space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-primary inline-flex items-center gap-1.5">
+                  <UserPlus className="w-4 h-4 text-secondary" />
+                  Inquilinos del contrato (1 o varios)
+                </span>
+                <span className="font-mono text-xs font-bold text-primary">
+                  {viviendaActiva.codigoVinculacion}
+                </span>
+              </div>
+              <p className="text-[11px] text-on-surface-variant">
+                Todos los inquilinos del piso pueden vincularse con el mismo
+                código para ver recibos, averías y comunicados.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {(viviendaActiva.inquilinos || []).map((inq, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2.5 py-1 rounded-full bg-surface-container-lowest border border-outline-variant/50 text-[11px] font-semibold text-primary"
+                  >
+                    {inq.nombre} ({inq.email})
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  value={emailNuevoInq}
+                  onChange={(e) => setEmailNuevoInq(e.target.value)}
+                  placeholder="Email de otro inquilino"
+                  className="flex-1 px-3 py-2 rounded-xl bg-surface-container-lowest text-xs text-primary border border-outline-variant/40"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await invitarParticipanteEmail(
+                      viviendaActiva.id,
+                      "inquilino",
+                      emailNuevoInq
+                    );
+                    setMsgCompartir(res.mensaje);
+                    if (res.ok) setEmailNuevoInq("");
+                  }}
+                  className="btn-press px-3.5 py-2 rounded-xl bg-primary text-on-primary text-xs font-bold"
+                >
+                  Invitar
+                </button>
+              </div>
+            </div>
+
+            {/* Bloque Multi-Propietario */}
+            <div className="p-4 rounded-xl bg-surface-container-low space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-primary inline-flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-secondary" />
+                  Copropietarios o gestores
+                </span>
+                <span className="font-mono text-xs font-bold text-secondary">
+                  {viviendaActiva.codigoCopropietario ||
+                    `CO-${viviendaActiva.codigoVinculacion}`}
+                </span>
+              </div>
+              <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                Comparte la gestión con tu pareja, familiar o gestor.{" "}
+                <strong className="text-primary">
+                  Importante: si un propietario gestiona más de 1 piso (propio o
+                  compartido), necesita el Plan PRO.
+                </strong>
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {(viviendaActiva.propietarios || []).map((p, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2.5 py-1 rounded-full bg-surface-container-lowest border border-outline-variant/50 text-[11px] font-semibold text-primary"
+                  >
+                    {p.nombre} {p.email ? `(${p.email})` : ""}
+                  </span>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  value={emailNuevoProp}
+                  onChange={(e) => setEmailNuevoProp(e.target.value)}
+                  placeholder="Email del copropietario o gestor"
+                  className="flex-1 px-3 py-2 rounded-xl bg-surface-container-lowest text-xs text-primary border border-outline-variant/40"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await invitarParticipanteEmail(
+                      viviendaActiva.id,
+                      "propietario",
+                      emailNuevoProp
+                    );
+                    setMsgCompartir(res.mensaje);
+                    if (res.ok) setEmailNuevoProp("");
+                  }}
+                  className="btn-press px-3.5 py-2 rounded-xl bg-secondary text-on-secondary text-xs font-bold"
+                >
+                  Invitar
+                </button>
+              </div>
+              <a
+                href={generarWhatsappUrl(
+                  viviendaActiva.codigoCopropietario ||
+                    `CO-${viviendaActiva.codigoVinculacion}`,
+                  viviendaActiva.alias,
+                  "propietario"
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-press w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Enviar invitación de copropietario por WhatsApp
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

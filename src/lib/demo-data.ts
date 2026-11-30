@@ -61,9 +61,42 @@ export interface CertificadoReputacionDemo {
   selloVerificacion: string;
 }
 
+export interface ComunicacionLegal {
+  id: string;
+  contratoId: string;
+  tipo: "actualizacion_renta" | "fin_contrato" | "aviso_legal" | "general";
+  asunto: string;
+  cuerpo: string;
+  pdfNombre?: string;
+  pdfBase64?: string;
+  pdfPayload?: Record<string, unknown>;
+  enviadoEmail?: boolean;
+  fecha: string;
+  leida?: boolean;
+}
+
+export interface NotificacionApp {
+  id: string;
+  tipo: "pago" | "incidencia" | "comunicacion" | "aviso_legal";
+  titulo: string;
+  mensaje: string;
+  enlace?: string;
+  leida: boolean;
+  creadoEn: string;
+}
+
+export interface ParticipanteVivienda {
+  id?: string;
+  nombre: string;
+  email: string;
+  rol: "titular" | "cotitular" | "gestor";
+}
+
 export interface ViviendaContratoDemo {
   id: string;
+  viviendaId?: string;
   codigoVinculacion: string;
+  codigoCopropietario?: string;
   alias: string;
   direccion: string;
   municipio: string;
@@ -78,6 +111,8 @@ export interface ViviendaContratoDemo {
   mesActualContrato: number;
   mesesTotalesContrato: number;
   rentaBaseEur: number;
+  diaPagoMes?: number;
+  rangoPagoFin?: number;
   fianzaEur: number;
   organismoFianza: string;
   numeroDepositoFianza: string;
@@ -100,11 +135,14 @@ export interface ViviendaContratoDemo {
   nombreCertificadoEnergetico?: string;
   inquilinoNombre: string;
   inquilinoEmail: string;
+  inquilinos?: ParticipanteVivienda[];
+  propietarios?: ParticipanteVivienda[];
   idPasaporteInquicheck: string;
   solvenciaInquicheckAdjunta: boolean;
   fotosEstadoInicial: FotoEstadoInicial[];
   movimientos: MovimientoDemo[];
   incidencias: IncidenciaDemo[];
+  comunicaciones?: ComunicacionLegal[];
   certificadoInquilino: CertificadoReputacionDemo;
   certificadoCasero: CertificadoReputacionDemo;
 }

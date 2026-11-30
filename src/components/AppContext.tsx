@@ -1,11 +1,20 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
 import {
   VIVIENDAS_DEMO,
+  type ComunicacionLegal,
   type FotoEstadoInicial,
   type IncidenciaDemo,
   type MovimientoDemo,
+  type NotificacionApp,
+  type ParticipanteVivienda,
   type RolUsuario,
   type ViviendaContratoDemo,
 } from "@/lib/demo-data";
@@ -23,6 +32,34 @@ export interface UsuarioSesion {
   codigoPasaporte: string;
   presentacionInquilino: string;
   solvenciaIntegrada: ResultadoSolvenciaIntegrada | null;
+  notificacionesEmail: boolean;
+  stripeSubscriptionStatus?: string | null;
+}
+
+export function isAndroidTwa(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("source") === "twa") {
+      window.sessionStorage.setItem("tyh_twa", "1");
+      return true;
+    }
+    if (document.referrer && document.referrer.startsWith("android-app://")) {
+      window.sessionStorage.setItem("tyh_twa", "1");
+      return true;
+    }
+    return window.sessionStorage.getItem("tyh_twa") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function formatearDiaPago(diaPagoMes?: number, rangoPagoFin?: number): string {
+  const inicio = diaPagoMes && diaPagoMes >= 1 && diaPagoMes <= 28 ? diaPagoMes : 5;
+  if (rangoPagoFin && rangoPagoFin > inicio && rangoPagoFin <= 28) {
+    return `Del día ${inicio} al ${rangoPagoFin}`;
+  }
+  return `Día ${inicio}`;
 }
 
 interface AppContextType {
@@ -34,6 +71,10 @@ interface AppContextType {
   viviendas: ViviendaContratoDemo[];
   viviendaActiva: ViviendaContratoDemo | null;
   seleccionarVivienda: (id: string) => void;
+  notificaciones: NotificacionApp[];
+  comunicaciones: ComunicacionLegal[];
+  marcarNotificacionLeida: (id: string) => Promise<void>;
+  actualizarPreferenciaEmail: (activo: boolean) => Promise<void>;
   entrarDemo: (rol: RolUsuario) => void;
   iniciarSesionSupabase: (
     email: string,
@@ -48,18 +89,25 @@ interface AppContextType {
     codigoVinculacion?: string;
   }) => Promise<{ ok: boolean; mensaje?: string; error?: string }>;
   cerrarSesion: () => Promise<void>;
+  eliminarCuenta: () => Promise<{ ok: boolean; error?: string }>;
   marcarMovimientoPagado: (movId: string) => Promise<void>;
   verificarMovimientoPropietario: (movId: string) => Promise<void>;
   crearMovimiento: (mov: Omit<MovimientoDemo, "id" | "estado">) => Promise<void>;
   crearIncidencia: (
-    inc: Omit<IncidenciaDemo, "id" | "fechaReporte" | "diasRestantesPlazo15" | "estado">
+    inc: Omit<
+      IncidenciaDemo,
+      "id" | "fechaReporte" | "diasRestantesPlazo15" | "estado"
+    >
   ) => Promise<void>;
   aprobarPresupuestoInquilino: (incId: string, nota?: string) => Promise<void>;
   aprobarEnviarTecnico: (incId: string, propuesta: string) => Promise<void>;
   denegarIncidenciaPropietario: (incId: string, motivo: string) => Promise<void>;
   darConformidadInquilino: (incId: string) => Promise<void>;
   simularVencimiento15Dias: (incId: string) => void;
-  aplicarDescuentoIncidencia: (incId: string, importeFactura: number) => Promise<void>;
+  aplicarDescuentoIncidencia: (
+    incId: string,
+    importeFactura: number
+  ) => Promise<void>;
   agregarFotoEstadoInicial: (
     foto: Omit<FotoEstadoInicial, "id" | "fecha">
   ) => Promise<void>;
@@ -78,11 +126,40 @@ interface AppContextType {
     porcentajeSubida: number;
     normaAplicada: string;
   }) => Promise<void>;
+  editarRentaYDiaPago: (
+    contratoId: string,
+    nuevaRenta: number,
+    diaPagoMes: number,
+    rangoPagoFin?: number
+  ) => Promise<{ ok: boolean; mensaje: string }>;
+  borrarVivienda: (
+    viviendaContratoId: string
+  ) => Promise<{ ok: boolean; mensaje: string }>;
   finalizarArrendamiento: (datos: {
     fianzaDevueltaCompleta: boolean;
     notaCierreFianza: string;
     autorizaCompartirTelefono: boolean;
-  }) => Promise<void>;
+    generarPdf?: boolean;
+    enviarEmailInquilino?: boolean;
+    estadoSuministros?: string;
+    importeDevolverEur?: number;
+  }) => Promise<{ ok: boolean; pdfBase64?: string; mensaje?: string }>;
+  enviarComunicacionLegal: (datos: {
+    contratoId?: string;
+    tipo: "fin_contrato" | "actualizacion_renta" | "aviso_legal";
+    asunto: string;
+    cuerpo: string;
+    enviarEmail?: boolean;
+    emailDestino?: string;
+    pdfBase64?: string;
+    pdfNombre?: string;
+    pdfPayload?: Record<string, unknown>;
+  }) => Promise<{
+    ok: boolean;
+    mensaje: string;
+    pdfBase64?: string;
+    emailEnviado?: boolean;
+  }>;
   crearNuevaVivienda: (datos: {
     direccion: string;
     municipio: string;
@@ -91,9 +168,20 @@ interface AppContextType {
     imagenUrl?: string;
     emailInquilino?: string;
     esZonaTensionada: boolean;
+    diaPagoMes?: number;
+    rangoPagoFin?: number;
   }) => Promise<string>;
   vincularPorCodigo: (
     codigo: string
+  ) => Promise<{ ok: boolean; mensaje: string }>;
+  vincularCopropietarioPorCodigo: (
+    codigo: string
+  ) => Promise<{ ok: boolean; mensaje: string }>;
+  invitarParticipanteEmail: (
+    contratoId: string,
+    tipo: "inquilino" | "propietario",
+    email: string,
+    nombre?: string
   ) => Promise<{ ok: boolean; mensaje: string }>;
 }
 
@@ -107,18 +195,35 @@ function generarCodigoPasaporte(seed?: string) {
   return `TYH-INQ-${sufijo || "2026"}`;
 }
 
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [usuario, setUsuario] = useState<UsuarioSesion | null>(null);
   const [cargandoDatos, setCargandoDatos] = useState(false);
   const [toastMensaje, setToastMensaje] = useState<string | null>(null);
   const [viviendas, setViviendas] = useState<ViviendaContratoDemo[]>([]);
   const [viviendaActivaId, setViviendaActivaId] = useState<string>("");
+  const [notificaciones, setNotificaciones] = useState<NotificacionApp[]>([]);
+  const [comunicaciones, setComunicaciones] = useState<ComunicacionLegal[]>([]);
+
+  // Detectar ?source=twa o android-app:// al montar
+  useEffect(() => {
+    isAndroidTwa();
+  }, []);
 
   const mostrarToast = useCallback((msg: string) => {
     setToastMensaje(msg);
     setTimeout(() => {
       setToastMensaje((curr) => (curr === msg ? null : curr));
-    }, 3200);
+    }, 3600);
   }, []);
 
   const alternarDemoPro = () => {
@@ -165,7 +270,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           nombre:
             perfil?.nombre_completo ||
             String(meta?.nombre_completo || email.split("@")[0]),
-          email,
+          email: perfil?.email || email,
           rol: rolReal,
           esDemo: false,
           esPro: Boolean(perfil?.es_pro),
@@ -179,83 +284,224 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           presentacionInquilino: perfil?.presentacion_inquilino || "",
           solvenciaIntegrada:
             (perfil?.solvencia_integrada as ResultadoSolvenciaIntegrada) || null,
+          notificacionesEmail:
+            perfil?.notificaciones_email !== undefined
+              ? Boolean(perfil.notificaciones_email)
+              : true,
+          stripeSubscriptionStatus: perfil?.stripe_subscription_status || null,
         });
 
-        // 2. Contratos y viviendas reales (vacío si es usuario nuevo)
-        const { data: contratos } = await supabase
+        // 2. Contratos directos + multi-propietario + multi-inquilino (con fallback si aún no existen las tablas)
+        const { data: contratosDirectos } = await supabase
           .from("contratos")
           .select("*, viviendas(*), incidencias(*), movimientos(*)")
           .or(`propietario_id.eq.${userId},inquilino_id.eq.${userId}`)
           .order("creado_en", { ascending: false });
 
-        if (!contratos || contratos.length === 0) {
+        const contratosMap = new Map<string, Record<string, unknown>>();
+        for (const c of contratosDirectos || []) {
+          contratosMap.set(String(c.id), c as Record<string, unknown>);
+        }
+
+        // Fallback seguro para vivienda_propietarios
+        try {
+          const { data: vpRows } = await supabase
+            .from("vivienda_propietarios")
+            .select("vivienda_id")
+            .eq("usuario_id", userId);
+          const vivIds = (vpRows || [])
+            .map((r: { vivienda_id?: string }) => r.vivienda_id)
+            .filter(Boolean) as string[];
+          if (vivIds.length > 0) {
+            const { data: contratosComp } = await supabase
+              .from("contratos")
+              .select("*, viviendas(*), incidencias(*), movimientos(*)")
+              .in("vivienda_id", vivIds);
+            for (const c of contratosComp || []) {
+              contratosMap.set(String(c.id), c as Record<string, unknown>);
+            }
+          }
+        } catch {
+          // Tabla opcional si migración aún no se aplicó
+        }
+
+        // Fallback seguro para contrato_inquilinos
+        try {
+          const { data: ciRows } = await supabase
+            .from("contrato_inquilinos")
+            .select("contrato_id")
+            .eq("usuario_id", userId);
+          const contIds = (ciRows || [])
+            .map((r: { contrato_id?: string }) => r.contrato_id)
+            .filter(Boolean) as string[];
+          if (contIds.length > 0) {
+            const { data: contratosInq } = await supabase
+              .from("contratos")
+              .select("*, viviendas(*), incidencias(*), movimientos(*)")
+              .in("id", contIds);
+            for (const c of contratosInq || []) {
+              contratosMap.set(String(c.id), c as Record<string, unknown>);
+            }
+          }
+        } catch {
+          // Tabla opcional si migración aún no se aplicó
+        }
+
+        const contratos = Array.from(contratosMap.values());
+
+        // 3. Notificaciones del usuario (fallback silencioso)
+        try {
+          const { data: notifs } = await supabase
+            .from("notificaciones")
+            .select("*")
+            .eq("usuario_id", userId)
+            .order("creado_en", { ascending: false })
+            .limit(30);
+          if (Array.isArray(notifs)) {
+            setNotificaciones(
+              notifs.map((n: Record<string, unknown>) => ({
+                id: String(n.id),
+                tipo:
+                  (n.tipo as NotificacionApp["tipo"]) || "comunicacion",
+                titulo: String(n.titulo || "Aviso"),
+                mensaje: String(n.mensaje || ""),
+                enlace: n.enlace ? String(n.enlace) : undefined,
+                leida: Boolean(n.leida),
+                creadoEn: n.creado_en
+                  ? new Date(String(n.creado_en)).toLocaleDateString("es-ES", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "numeric",
+                    })
+                  : "Hoy",
+              }))
+            );
+          }
+        } catch {
+          setNotificaciones([]);
+        }
+
+        if (contratos.length === 0) {
           setViviendas([]);
           setViviendaActivaId("");
+          setComunicaciones([]);
           return;
         }
 
-        const mapeadas: ViviendaContratoDemo[] = contratos.map((c) => {
-          const v = c.viviendas || {};
-          const movs: MovimientoDemo[] = (c.movimientos || []).map(
-            (m: Record<string, unknown>) => ({
-              id: String(m.id),
-              tipo: (m.tipo as MovimientoDemo["tipo"]) || "renta",
-              concepto: String(m.concepto || ""),
-              periodoMes: String(m.periodo_mes || ""),
-              importeEur: Number(m.importe_total_eur || 0),
-              estado:
-                (m.estado_pago as MovimientoDemo["estado"]) || "pendiente",
-              fechaVencimiento: "Día 5",
-              fechaPago: m.fecha_pago ? String(m.fecha_pago) : undefined,
-            })
-          );
-
-          const incs: IncidenciaDemo[] = (c.incidencias || []).map(
-            (i: Record<string, unknown>) => ({
-              id: String(i.id),
-              titulo: String(i.titulo || ""),
-              descripcion: String(i.descripcion || ""),
-              urgencia: (i.urgencia as IncidenciaDemo["urgencia"]) || "media",
-              responsableIa:
-                (i.dictamen_ia_responsable as IncidenciaDemo["responsableIa"]) ||
-                "revisar",
-              articuloLau: String(i.dictamen_ia_articulo || "Art. 21 LAU"),
-              dictamenIa: String(i.dictamen_ia_explicacion || ""),
-              guiaEmergencia: String(i.guia_emergencia || ""),
-              busquedaBricolaje: i.busqueda_bricolaje
-                ? String(i.busqueda_bricolaje)
+        // 4. Comunicaciones legales de los contratos (fallback silencioso)
+        const contratoIds = contratos.map((c) => String(c.id));
+        const comunicacionesPorContrato = new Map<string, ComunicacionLegal[]>();
+        const todasComs: ComunicacionLegal[] = [];
+        try {
+          const { data: coms } = await supabase
+            .from("comunicaciones")
+            .select("*")
+            .in("contrato_id", contratoIds)
+            .order("creado_en", { ascending: false });
+          for (const cm of coms || []) {
+            const item: ComunicacionLegal = {
+              id: String(cm.id),
+              contratoId: String(cm.contrato_id),
+              tipo:
+                (cm.tipo as ComunicacionLegal["tipo"]) || "general",
+              asunto: String(cm.titulo || cm.asunto || "Comunicación oficial"),
+              cuerpo: String(cm.cuerpo || ""),
+              pdfBase64: cm.pdf_base64_o_url
+                ? String(cm.pdf_base64_o_url)
                 : undefined,
-              fotos: Array.isArray(i.fotos) ? (i.fotos as string[]) : [],
-              presupuestoInquilinoEur: i.presupuesto_inquilino_eur
-                ? Number(i.presupuesto_inquilino_eur)
-                : undefined,
-              notaPresupuestoInquilino: i.nota_presupuesto_inquilino
-                ? String(i.nota_presupuesto_inquilino)
-                : undefined,
-              diasRestantesPlazo15: 15,
-              estado:
-                i.estado === "resuelta"
-                  ? "resuelta_conforme"
-                  : i.estado === "en_proceso"
-                  ? "aprobada_tecnico"
-                  : i.estado === "descartada"
-                  ? "denegada"
-                  : "pendiente_aprobacion",
-              respuestaPropietario: i.propuesta_propietario
-                ? String(i.propuesta_propietario)
-                : undefined,
-              motivoDenegacion: i.motivo_denegacion
-                ? String(i.motivo_denegacion)
-                : undefined,
-              fechaReporte: i.creado_en
-                ? new Date(String(i.creado_en)).toLocaleDateString("es-ES", {
+              pdfNombre:
+                cm.tipo === "fin_contrato"
+                  ? "Fin_Contrato.pdf"
+                  : cm.tipo === "actualizacion_renta"
+                  ? "Actualizacion_Renta.pdf"
+                  : undefined,
+              enviadoEmail: Boolean(cm.enviado_por_email ?? cm.enviado_email),
+              fecha: cm.creado_en
+                ? new Date(String(cm.creado_en)).toLocaleDateString("es-ES", {
                     day: "2-digit",
                     month: "short",
                     year: "numeric",
                   })
                 : "Hoy",
-            })
-          );
+              leida: Boolean(cm.leido_en ?? cm.leida),
+            };
+            todasComs.push(item);
+            const arr = comunicacionesPorContrato.get(item.contratoId) || [];
+            arr.push(item);
+            comunicacionesPorContrato.set(item.contratoId, arr);
+          }
+        } catch {
+          // Tabla opcional
+        }
+        setComunicaciones(todasComs);
+
+        const mapeadas: ViviendaContratoDemo[] = contratos.map((c) => {
+          const v = (c.viviendas || {}) as Record<string, unknown>;
+          const diaPago = Number(c.dia_pago_mes || 5);
+          const rangoFin = c.rango_pago_fin ? Number(c.rango_pago_fin) : undefined;
+          const etiquetaVencimiento = formatearDiaPago(diaPago, rangoFin);
+
+          const movs: MovimientoDemo[] = (
+            (c.movimientos as Record<string, unknown>[]) || []
+          ).map((m) => ({
+            id: String(m.id),
+            tipo: (m.tipo as MovimientoDemo["tipo"]) || "renta",
+            concepto: String(m.concepto || ""),
+            periodoMes: String(m.periodo_mes || ""),
+            importeEur: Number(m.importe_total_eur || 0),
+            estado: (m.estado_pago as MovimientoDemo["estado"]) || "pendiente",
+            fechaVencimiento: m.fecha_vencimiento
+              ? String(m.fecha_vencimiento)
+              : etiquetaVencimiento,
+            fechaPago: m.fecha_pago ? String(m.fecha_pago) : undefined,
+          }));
+
+          const incs: IncidenciaDemo[] = (
+            (c.incidencias as Record<string, unknown>[]) || []
+          ).map((i) => ({
+            id: String(i.id),
+            titulo: String(i.titulo || ""),
+            descripcion: String(i.descripcion || ""),
+            urgencia: (i.urgencia as IncidenciaDemo["urgencia"]) || "media",
+            responsableIa:
+              (i.dictamen_ia_responsable as IncidenciaDemo["responsableIa"]) ||
+              "revisar",
+            articuloLau: String(i.dictamen_ia_articulo || "Art. 21 LAU"),
+            dictamenIa: String(i.dictamen_ia_explicacion || ""),
+            guiaEmergencia: String(i.guia_emergencia || ""),
+            busquedaBricolaje: i.busqueda_bricolaje
+              ? String(i.busqueda_bricolaje)
+              : undefined,
+            fotos: Array.isArray(i.fotos) ? (i.fotos as string[]) : [],
+            presupuestoInquilinoEur: i.presupuesto_inquilino_eur
+              ? Number(i.presupuesto_inquilino_eur)
+              : undefined,
+            notaPresupuestoInquilino: i.nota_presupuesto_inquilino
+              ? String(i.nota_presupuesto_inquilino)
+              : undefined,
+            diasRestantesPlazo15: 15,
+            estado:
+              i.estado === "resuelta"
+                ? "resuelta_conforme"
+                : i.estado === "en_proceso"
+                ? "aprobada_tecnico"
+                : i.estado === "descartada"
+                ? "denegada"
+                : "pendiente_aprobacion",
+            respuestaPropietario: i.propuesta_propietario
+              ? String(i.propuesta_propietario)
+              : undefined,
+            motivoDenegacion: i.motivo_denegacion
+              ? String(i.motivo_denegacion)
+              : undefined,
+            fechaReporte: i.creado_en
+              ? new Date(String(i.creado_en)).toLocaleDateString("es-ES", {
+                  day: "2-digit",
+                  month: "short",
+                  year: "numeric",
+                })
+              : "Hoy",
+          }));
 
           const rentasTot = movs.filter((m) => m.tipo === "renta");
           const rentasPag = rentasTot.filter((m) => m.estado !== "pendiente");
@@ -264,16 +510,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ? Math.round((rentasPag.length / rentasTot.length) * 100)
               : 100;
 
+          const inquilinoEmail = String(c.email_inquilino_invitado || "");
+          const inquilinoNombre =
+            rolReal === "inquilino"
+              ? perfil?.nombre_completo || "Inquilino"
+              : inquilinoEmail || "Pendiente de vincular";
+
           return {
             id: String(c.id),
+            viviendaId: String(c.vivienda_id || v.id || c.id),
             codigoVinculacion: String(c.codigo_vinculacion),
+            codigoCopropietario: v.codigo_copropietario
+              ? String(v.codigo_copropietario)
+              : `CO-${String(c.codigo_vinculacion)}`,
             alias: String(v.alias || v.direccion || "Mi vivienda"),
             direccion: String(v.direccion || ""),
             municipio: String(v.municipio || "España"),
             codigoPostal: String(v.codigo_postal || ""),
             superficieM2: Number(v.superficie_m2 || 80),
             exterior: true,
-            imagenUrl: String(v.imagen_url || "/images/apartamento-editorial.jpg"),
+            imagenUrl: String(
+              v.imagen_url || "/images/apartamento-editorial.jpg"
+            ),
             esZonaTensionada: Boolean(v.es_zona_tensionada),
             tipoContrato: (c.tipo_contrato || "habitual") as "habitual",
             fechaInicio: String(c.fecha_inicio),
@@ -281,6 +539,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             mesActualContrato: 1,
             mesesTotalesContrato: 60,
             rentaBaseEur: Number(c.renta_mensual_eur || 0),
+            diaPagoMes: diaPago,
+            rangoPagoFin: rangoFin,
             fianzaEur: Number(c.fianza_eur || 0),
             organismoFianza: String(
               c.organismo_fianza || "Organismo Autonómico de Fianzas"
@@ -291,29 +551,61 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               rolReal === "propietario"
                 ? perfil?.nombre_completo || "Propietario"
                 : "Propietario",
-            propietarioEmail: "",
+            propietarioEmail: rolReal === "propietario" ? email : "",
             autorizaCompartirTelefono: Boolean(c.autoriza_compartir_telefono),
             estadoContrato: c.estado === "finalizado" ? "finalizado" : "activo",
-            fechaFinalizacion: c.fecha_finalizacion || undefined,
-            fianzaDevueltaCompleta: c.fianza_devuelta_completa ?? undefined,
-            notaCierreFianza: c.nota_cierre_fianza || undefined,
-            ultimaActualizacionRenta: c.ultima_actualizacion_renta || undefined,
+            fechaFinalizacion: c.fecha_finalizacion
+              ? String(c.fecha_finalizacion)
+              : undefined,
+            fianzaDevueltaCompleta:
+              c.fianza_devuelta_completa !== null &&
+              c.fianza_devuelta_completa !== undefined
+                ? Boolean(c.fianza_devuelta_completa)
+                : undefined,
+            notaCierreFianza: c.nota_cierre_fianza
+              ? String(c.nota_cierre_fianza)
+              : undefined,
+            ultimaActualizacionRenta: c.ultima_actualizacion_renta
+              ? String(c.ultima_actualizacion_renta)
+              : undefined,
             estadoInicialValidadoInquilino: Boolean(
               c.estado_inicial_validado_inquilino
             ),
             estadoInicialValidadoFecha: c.estado_inicial_validado_en
-              ? new Date(String(c.estado_inicial_validado_en)).toLocaleDateString(
-                  "es-ES"
-                )
+              ? new Date(
+                  String(c.estado_inicial_validado_en)
+                ).toLocaleDateString("es-ES")
               : undefined,
-            urlContratoPdf: c.url_contrato_pdf || undefined,
-            urlResguardoFianza: c.url_resguardo_fianza || undefined,
-            urlCertificadoEnergetico: c.url_certificado_energetico || undefined,
-            inquilinoNombre:
-              rolReal === "inquilino"
-                ? perfil?.nombre_completo || "Inquilino"
-                : c.email_inquilino_invitado || "Pendiente de vincular",
-            inquilinoEmail: c.email_inquilino_invitado || "",
+            urlContratoPdf: c.url_contrato_pdf
+              ? String(c.url_contrato_pdf)
+              : undefined,
+            urlResguardoFianza: c.url_resguardo_fianza
+              ? String(c.url_resguardo_fianza)
+              : undefined,
+            urlCertificadoEnergetico: c.url_certificado_energetico
+              ? String(c.url_certificado_energetico)
+              : undefined,
+            inquilinoNombre,
+            inquilinoEmail,
+            inquilinos: inquilinoEmail
+              ? [
+                  {
+                    nombre: inquilinoNombre,
+                    email: inquilinoEmail,
+                    rol: "titular",
+                  },
+                ]
+              : [],
+            propietarios: [
+              {
+                nombre:
+                  rolReal === "propietario"
+                    ? perfil?.nombre_completo || "Propietario titular"
+                    : "Propietario titular",
+                email: rolReal === "propietario" ? email : "",
+                rol: "titular",
+              },
+            ],
             idPasaporteInquicheck: codigoPas,
             solvenciaInquicheckAdjunta: Boolean(perfil?.solvencia_integrada),
             fotosEstadoInicial: Array.isArray(c.fotos_estado_inicial)
@@ -321,6 +613,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               : [],
             movimientos: movs,
             incidencias: incs,
+            comunicaciones: comunicacionesPorContrato.get(String(c.id)) || [],
             certificadoInquilino: {
               codigo: codigoPas,
               titular: perfil?.nombre_completo || email.split("@")[0],
@@ -390,6 +683,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       codigoPasaporte: "TYH-REP-INQ-942B",
       presentacionInquilino:
         "Arquitecta con contrato indefinido, no fumadora y sin mascotas. Busco vivienda tranquila de larga estancia.",
+      notificacionesEmail: true,
       solvenciaIntegrada: {
         alias_display: "Elena S.",
         verification_passed: true,
@@ -415,8 +709,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         zona_busqueda: "Madrid Centro",
       },
     });
-    setViviendas(VIVIENDAS_DEMO);
-    setViviendaActivaId(VIVIENDAS_DEMO[0].id);
+    const demoEnriquecidas: ViviendaContratoDemo[] = VIVIENDAS_DEMO.map((v) => ({
+      ...v,
+      viviendaId: v.id,
+      diaPagoMes: v.diaPagoMes ?? 1,
+      rangoPagoFin: v.rangoPagoFin ?? 5,
+      codigoCopropietario: `CO-${v.codigoVinculacion}`,
+      inquilinos: [
+        {
+          nombre: v.inquilinoNombre,
+          email: v.inquilinoEmail,
+          rol: "titular",
+        },
+      ],
+      propietarios: [
+        {
+          nombre: v.propietarioNombre,
+          email: v.propietarioEmail,
+          rol: "titular",
+        },
+      ],
+      comunicaciones: v.comunicaciones || [],
+    }));
+    setViviendas(demoEnriquecidas);
+    setViviendaActivaId(demoEnriquecidas[0].id);
+    setComunicaciones([
+      {
+        id: "com-demo-1",
+        contratoId: demoEnriquecidas[0].id,
+        tipo: "aviso_legal",
+        asunto: "Bienvenida al cuaderno digital del alquiler",
+        cuerpo:
+          "Aquí recibirás todos los comunicados formales de tu propietario (actualizaciones anuales de renta conforme a la LAU o documentos de fin de contrato en PDF).",
+        enviadoEmail: true,
+        fecha: "15 Ene 2024",
+        leida: false,
+      },
+    ]);
+    setNotificaciones([
+      {
+        id: "notif-demo-1",
+        tipo: "aviso_legal",
+        titulo: "Recordatorio de revisión anual",
+        mensaje:
+          "Se acerca el aniversario de tu contrato. Revisa las fechas legales en el panel.",
+        enlace: rol === "propietario" ? "/propietario" : "/portal",
+        leida: false,
+        creadoEn: "Hoy",
+      },
+    ]);
   };
 
   const iniciarSesionSupabase = async (
@@ -474,9 +815,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     if (data.session && data.user) {
       if (codigoVinculacion?.trim()) {
-        await supabase.rpc("vincular_contrato_por_codigo", {
-          p_codigo: codigoVinculacion.trim(),
-        });
+        const codLimpio = codigoVinculacion.trim().toUpperCase();
+        if (codLimpio.startsWith("CO-") && rol === "propietario") {
+          await supabase.rpc("vincular_copropietario_por_codigo", {
+            p_codigo: codLimpio,
+          });
+        } else {
+          await supabase.rpc("vincular_contrato_por_codigo", {
+            p_codigo: codLimpio,
+          });
+        }
       }
       await cargarDatosRealesSupabase(data.user.id, email, {
         nombre_completo: nombre,
@@ -497,7 +845,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUsuario(null);
     setViviendas([]);
     setViviendaActivaId("");
+    setNotificaciones([]);
+    setComunicaciones([]);
   }, []);
+
+  const eliminarCuenta = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!usuario) return { ok: false, error: "No hay sesión activa." };
+    if (usuario.esDemo) {
+      await cerrarSesion();
+      return { ok: true };
+    }
+    if (!supabase) {
+      return { ok: false, error: "Supabase no está configurado." };
+    }
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        return { ok: false, error: "Tu sesión ha caducado. Vuelve a iniciar sesión." };
+      }
+      const res = await fetch("/api/account/delete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          error:
+            json.error ||
+            "No se pudo completar la baja automática. Escribe a josejavier.fernandezroman@gmail.com.",
+        };
+      }
+      await cerrarSesion();
+      return { ok: true };
+    } catch {
+      return {
+        ok: false,
+        error: "Error de conexión al tramitar la baja de la cuenta.",
+      };
+    }
+  };
 
   // Cierre automático de sesión tras 10 minutos de inactividad (seguridad RGPD)
   useEffect(() => {
@@ -535,6 +926,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (!viviendaActiva) return;
     setViviendas((prev) =>
       prev.map((v) => (v.id === viviendaActiva.id ? updater(v) : v))
+    );
+  };
+
+  const marcarNotificacionLeida = async (id: string) => {
+    if (usuario && !usuario.esDemo && supabase) {
+      try {
+        await supabase
+          .from("notificaciones")
+          .update({ leida: true })
+          .eq("id", id);
+      } catch {
+        // Ignorar si no existe
+      }
+    }
+    setNotificaciones((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, leida: true } : n))
+    );
+  };
+
+  const actualizarPreferenciaEmail = async (activo: boolean) => {
+    if (usuario && !usuario.esDemo && supabase && usuario.id) {
+      try {
+        await supabase
+          .from("perfiles")
+          .update({ notificaciones_email: activo })
+          .eq("id", usuario.id);
+      } catch {
+        // Columna opcional
+      }
+    }
+    setUsuario((prev) =>
+      prev ? { ...prev, notificacionesEmail: activo } : prev
+    );
+    mostrarToast(
+      activo
+        ? "Copias por correo electrónico activadas."
+        : "Has desactivado las copias por correo electrónico."
     );
   };
 
@@ -596,7 +1024,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const crearIncidencia = async (
-    inc: Omit<IncidenciaDemo, "id" | "fechaReporte" | "diasRestantesPlazo15" | "estado">
+    inc: Omit<
+      IncidenciaDemo,
+      "id" | "fechaReporte" | "diasRestantesPlazo15" | "estado"
+    >
   ) => {
     if (!viviendaActiva) return;
     let id = `inc-${Date.now()}`;
@@ -762,7 +1193,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           id: `comp-${Date.now()}`,
           tipo: "compensacion",
           concepto: "Compensación Art. 21.1 LAU (reparación urgente)",
-          periodoMes: "Noviembre 2026",
+          periodoMes: "Mes actual",
           importeEur: -Math.abs(importeFactura),
           estado: "verificado_propietario",
           fechaVencimiento: "Descontado en próxima renta",
@@ -802,7 +1233,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .update({ presentacion_inquilino: texto })
         .eq("id", usuario.id);
     }
-    setUsuario((prev) => (prev ? { ...prev, presentacionInquilino: texto } : prev));
+    setUsuario((prev) =>
+      prev ? { ...prev, presentacionInquilino: texto } : prev
+    );
   };
 
   const guardarSolvenciaIntegrada = async (
@@ -852,6 +1285,270 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       rentaBaseEur: nuevaRentaEur,
       ultimaActualizacionRenta: hoyIso,
     }));
+  };
+
+  const editarRentaYDiaPago = async (
+    contratoId: string,
+    nuevaRenta: number,
+    diaPagoMes: number,
+    rangoPagoFin?: number
+  ): Promise<{ ok: boolean; mensaje: string }> => {
+    const rentaValida = Number(nuevaRenta);
+    const diaValido = Math.min(28, Math.max(1, Math.round(Number(diaPagoMes) || 5)));
+    const finValido =
+      rangoPagoFin && rangoPagoFin > diaValido
+        ? Math.min(28, Math.round(Number(rangoPagoFin)))
+        : undefined;
+
+    if (!Number.isFinite(rentaValida) || rentaValida <= 0) {
+      return { ok: false, mensaje: "Introduce una renta mensual válida mayor que 0 €." };
+    }
+
+    if (usuario && !usuario.esDemo && supabase) {
+      const { error } = await supabase
+        .from("contratos")
+        .update({
+          renta_mensual_eur: rentaValida,
+          dia_pago_mes: diaValido,
+          rango_pago_fin: finValido ?? null,
+        })
+        .eq("id", contratoId);
+
+      // Fallback si las columnas dia_pago_mes / rango_pago_fin aún no existen en BD
+      if (error) {
+        const { error: errFallback } = await supabase
+          .from("contratos")
+          .update({ renta_mensual_eur: rentaValida })
+          .eq("id", contratoId);
+        if (errFallback) {
+          return { ok: false, mensaje: "No se pudo guardar el cambio en la base de datos." };
+        }
+      }
+    }
+
+    setViviendas((prev) =>
+      prev.map((v) =>
+        v.id === contratoId
+          ? {
+              ...v,
+              rentaBaseEur: rentaValida,
+              diaPagoMes: diaValido,
+              rangoPagoFin: finValido,
+            }
+          : v
+      )
+    );
+    mostrarToast(
+      `Renta actualizada a ${rentaValida.toFixed(2)} €/mes (${formatearDiaPago(
+        diaValido,
+        finValido
+      )}).`
+    );
+    return {
+      ok: true,
+      mensaje: `Guardado: ${rentaValida.toFixed(2)} €/mes · Pago ${formatearDiaPago(
+        diaValido,
+        finValido
+      )}.`,
+    };
+  };
+
+  const borrarVivienda = async (
+    viviendaContratoId: string
+  ): Promise<{ ok: boolean; mensaje: string }> => {
+    const objetivo = viviendas.find((v) => v.id === viviendaContratoId);
+    if (!objetivo) {
+      return { ok: false, mensaje: "No se ha encontrado la vivienda seleccionada." };
+    }
+    if (objetivo.estadoContrato !== "finalizado") {
+      return {
+        ok: false,
+        mensaje:
+          "No puedes borrar esta vivienda porque tiene un contrato activo. Finaliza primero el contrato en la pestaña «Renta y Cierre».",
+      };
+    }
+
+    if (usuario && !usuario.esDemo && supabase) {
+      await supabase.from("contratos").delete().eq("id", objetivo.id);
+      if (objetivo.viviendaId) {
+        await supabase.from("viviendas").delete().eq("id", objetivo.viviendaId);
+      }
+    }
+
+    setViviendas((prev) => {
+      const restantes = prev.filter((v) => v.id !== objetivo.id);
+      if (viviendaActivaId === objetivo.id) {
+        setViviendaActivaId(restantes[0]?.id || "");
+      }
+      return restantes;
+    });
+    mostrarToast(`Vivienda "${objetivo.alias}" eliminada correctamente.`);
+    return { ok: true, mensaje: "Vivienda eliminada." };
+  };
+
+  const enviarComunicacionLegal = async ({
+    contratoId,
+    tipo,
+    asunto,
+    cuerpo,
+    enviarEmail = false,
+    emailDestino,
+    pdfBase64,
+    pdfNombre,
+    pdfPayload,
+  }: {
+    contratoId?: string;
+    tipo: "fin_contrato" | "actualizacion_renta" | "aviso_legal";
+    asunto: string;
+    cuerpo: string;
+    enviarEmail?: boolean;
+    emailDestino?: string;
+    pdfBase64?: string;
+    pdfNombre?: string;
+    pdfPayload?: Record<string, unknown>;
+  }) => {
+    const viv =
+      viviendas.find((v) => v.id === contratoId) || viviendaActiva;
+    if (!viv) {
+      return { ok: false, mensaje: "No hay una vivienda activa seleccionada." };
+    }
+
+    let finalPdfBase64 = pdfBase64;
+    let finalPdfNombre =
+      pdfNombre ||
+      (tipo === "fin_contrato"
+        ? `Fin_Contrato_${viv.codigoVinculacion}.pdf`
+        : tipo === "actualizacion_renta"
+        ? `Actualizacion_Renta_${viv.codigoVinculacion}.pdf`
+        : undefined);
+
+    // Si no nos pasan el PDF ya generado pero hay payload, intentar generarlo vía API
+    if (
+      !finalPdfBase64 &&
+      pdfPayload &&
+      (tipo === "fin_contrato" || tipo === "actualizacion_renta")
+    ) {
+      try {
+        const endpoint =
+          tipo === "fin_contrato"
+            ? "/api/pdf/fin-contrato"
+            : "/api/pdf/actualizacion-renta";
+        const resPdf = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...pdfPayload, formato: "base64" }),
+        });
+        if (resPdf.ok) {
+          const ct = resPdf.headers.get("content-type") || "";
+          if (ct.includes("application/json")) {
+            const dataPdf = await resPdf.json().catch(() => ({}));
+            if (dataPdf.pdfBase64) finalPdfBase64 = String(dataPdf.pdfBase64);
+            if (dataPdf.filename) finalPdfNombre = String(dataPdf.filename);
+          } else {
+            const buf = await resPdf.arrayBuffer();
+            finalPdfBase64 = arrayBufferToBase64(buf);
+          }
+        }
+      } catch {
+        // Continuar sin bloquear si la ruta PDF falla
+      }
+    }
+
+    let emailEnviado = false;
+    let avisoEmail = "";
+    const destino = emailDestino || viv.inquilinoEmail;
+
+    if (enviarEmail && destino) {
+      try {
+        const attachments =
+          finalPdfBase64 && finalPdfNombre
+            ? [{ filename: finalPdfNombre, content: finalPdfBase64 }]
+            : undefined;
+        const resMail = await fetch("/api/email/send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to: destino,
+            subject: asunto,
+            text: cuerpo,
+            attachments,
+          }),
+        });
+        const dataMail = await resMail.json().catch(() => ({}));
+        if (resMail.ok && dataMail.sent) {
+          emailEnviado = true;
+        } else {
+          avisoEmail =
+            dataMail.mensaje ||
+            "El comunicado se ha guardado en la app, pero el envío por correo requiere configurar RESEND_API_KEY.";
+        }
+      } catch {
+        avisoEmail =
+          "El comunicado se ha guardado en la app, pero no se pudo enviar el correo.";
+      }
+    }
+
+    let comId = `com-${Date.now()}`;
+    if (usuario && !usuario.esDemo && supabase && usuario.id) {
+      try {
+        const { data } = await supabase
+          .from("comunicaciones")
+          .insert({
+            contrato_id: viv.id,
+            vivienda_id: viv.viviendaId || null,
+            creado_por: usuario.id,
+            tipo,
+            titulo: asunto,
+            cuerpo,
+            pdf_base64_o_url: finalPdfBase64 || null,
+            enviado_por_email: emailEnviado,
+            email_destino: destino || null,
+          })
+          .select("id")
+          .single();
+        if (data?.id) comId = String(data.id);
+      } catch {
+        // Fallback si tabla aún no existe
+      }
+    }
+
+    const nuevaCom: ComunicacionLegal = {
+      id: comId,
+      contratoId: viv.id,
+      tipo,
+      asunto,
+      cuerpo,
+      pdfNombre: finalPdfNombre,
+      pdfBase64: finalPdfBase64,
+      pdfPayload,
+      enviadoEmail: emailEnviado,
+      fecha: new Date().toLocaleDateString("es-ES", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }),
+      leida: false,
+    };
+
+    setComunicaciones((prev) => [nuevaCom, ...prev]);
+    setViviendas((prev) =>
+      prev.map((v) =>
+        v.id === viv.id
+          ? { ...v, comunicaciones: [nuevaCom, ...(v.comunicaciones || [])] }
+          : v
+      )
+    );
+
+    const mensajeFinal = emailEnviado
+      ? `Comunicado guardado en la app y enviado por email a ${destino}.`
+      : avisoEmail || "Comunicado guardado y visible en la bandeja del inquilino.";
+    mostrarToast(mensajeFinal);
+    return {
+      ok: true,
+      mensaje: mensajeFinal,
+      pdfBase64: finalPdfBase64,
+      emailEnviado,
+    };
   };
 
   const validarEstadoInicialInquilino = async () => {
@@ -909,19 +1606,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             nombreCertificadoEnergetico: nombreArchivo,
           }),
     }));
-    mostrarToast(`Documento "${nombreArchivo}" guardado y visible para tu inquilino.`);
+    mostrarToast(
+      `Documento "${nombreArchivo}" guardado y visible para tu inquilino.`
+    );
   };
 
   const finalizarArrendamiento = async ({
     fianzaDevueltaCompleta,
     notaCierreFianza,
     autorizaCompartirTelefono,
+    generarPdf = false,
+    enviarEmailInquilino = false,
+    estadoSuministros = "Al corriente de pago hasta la fecha de entrega de llaves.",
+    importeDevolverEur,
   }: {
     fianzaDevueltaCompleta: boolean;
     notaCierreFianza: string;
     autorizaCompartirTelefono: boolean;
+    generarPdf?: boolean;
+    enviarEmailInquilino?: boolean;
+    estadoSuministros?: string;
+    importeDevolverEur?: number;
   }) => {
-    if (!viviendaActiva) return;
+    if (!viviendaActiva) return { ok: false, mensaje: "Sin vivienda activa." };
     const hoyIso = new Date().toISOString().slice(0, 10);
     if (usuario && !usuario.esDemo && supabase) {
       await supabase
@@ -943,7 +1650,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       notaCierreFianza,
       autorizaCompartirTelefono,
     }));
-    mostrarToast("Arrendamiento finalizado y guardado en el historial.");
+
+    let pdfBase64: string | undefined;
+    let mensajeFinal = "Arrendamiento finalizado y guardado en el historial.";
+
+    if (generarPdf || enviarEmailInquilino) {
+      const importeRetenido = fianzaDevueltaCompleta
+        ? 0
+        : Math.max(
+            0,
+            viviendaActiva.fianzaEur - (importeDevolverEur ?? 0)
+          );
+      const payload = {
+        viviendaDireccion: viviendaActiva.direccion,
+        viviendaMunicipio: viviendaActiva.municipio,
+        codigoContrato: viviendaActiva.codigoVinculacion,
+        fechaInicioContrato: viviendaActiva.fechaInicio,
+        fechaEntregaLlaves: hoyIso,
+        propietarioNombre: usuario?.nombre || viviendaActiva.propietarioNombre,
+        inquilinoNombre: viviendaActiva.inquilinoNombre,
+        inquilinos:
+          viviendaActiva.inquilinos && viviendaActiva.inquilinos.length > 0
+            ? viviendaActiva.inquilinos.map((i) => ({ nombre: i.nombre }))
+            : [{ nombre: viviendaActiva.inquilinoNombre }],
+        fianzaEur: viviendaActiva.fianzaEur,
+        fianzaDevueltaCompleta,
+        importeRetenidoEur: importeRetenido,
+        notaCierreFianza,
+        estadoSuministros,
+        formato: "base64",
+      };
+      const resCom = await enviarComunicacionLegal({
+        contratoId: viviendaActiva.id,
+        tipo: "fin_contrato",
+        asunto: `Documento de fin de contrato y entrega de llaves — ${viviendaActiva.alias}`,
+        cuerpo: `Adjuntamos el documento de finalización del contrato de arrendamiento de ${viviendaActiva.direccion} con fecha ${hoyIso}.\n\nLiquidación de fianza: ${notaCierreFianza}\nEstado de suministros: ${estadoSuministros}`,
+        enviarEmail: enviarEmailInquilino,
+        emailDestino: viviendaActiva.inquilinoEmail,
+        pdfNombre: `Fin_Contrato_${viviendaActiva.codigoVinculacion}.pdf`,
+        pdfPayload: payload,
+      });
+      pdfBase64 = resCom.pdfBase64;
+      mensajeFinal = resCom.mensaje;
+    } else {
+      mostrarToast(mensajeFinal);
+    }
+
+    return { ok: true, pdfBase64, mensaje: mensajeFinal };
   };
 
   const crearNuevaVivienda = async ({
@@ -954,6 +1707,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     imagenUrl,
     emailInquilino,
     esZonaTensionada,
+    diaPagoMes = 5,
+    rangoPagoFin,
   }: {
     direccion: string;
     municipio: string;
@@ -962,13 +1717,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     imagenUrl?: string;
     emailInquilino?: string;
     esZonaTensionada: boolean;
+    diaPagoMes?: number;
+    rangoPagoFin?: number;
   }) => {
+    if (usuario && !usuario.esPro && viviendas.length >= 1) {
+      mostrarToast(
+        "El Plan Gratis incluye 1 vivienda. Pasa a Plan PRO para gestionar más pisos."
+      );
+      throw new Error("PRO_REQUIRED");
+    }
+
     const prefijo = municipio.slice(0, 3).toUpperCase() || "ESP";
     const codigo = `${prefijo}-${new Date().getFullYear()}-${Math.floor(
       100 + Math.random() * 899
     )}`;
+    const codigoCoprop = `CO-${codigo}`;
     const fotoFinal = imagenUrl || "/images/apartamento-editorial.jpg";
     let contratoId = `viv-${Date.now()}`;
+    let viviendaId = contratoId;
 
     if (usuario && !usuario.esDemo && supabase && usuario.id) {
       const { data: viv } = await supabase
@@ -985,6 +1751,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .single();
 
       if (viv?.id) {
+        viviendaId = viv.id;
         const { data: cont } = await supabase
           .from("contratos")
           .insert({
@@ -1000,14 +1767,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           })
           .select("id")
           .single();
-        if (cont?.id) contratoId = cont.id;
+        if (cont?.id) {
+          contratoId = cont.id;
+          // Intentar guardar día de pago si la columna existe
+          try {
+            await supabase
+              .from("contratos")
+              .update({
+                dia_pago_mes: diaPagoMes,
+                rango_pago_fin: rangoPagoFin ?? null,
+              })
+              .eq("id", cont.id);
+          } catch {
+            // Columna opcional
+          }
+        }
       }
     }
 
     const nueva: ViviendaContratoDemo = {
       ...VIVIENDAS_DEMO[0],
       id: contratoId,
+      viviendaId,
       codigoVinculacion: codigo,
+      codigoCopropietario: codigoCoprop,
       alias: direccion,
       direccion,
       municipio,
@@ -1017,13 +1800,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       fechaFin: "",
       estadoContrato: "activo",
       rentaBaseEur,
+      diaPagoMes,
+      rangoPagoFin,
       fianzaEur: rentaBaseEur,
       propietarioNombre: usuario?.nombre || "Propietario",
+      propietarioEmail: usuario?.email || "",
       inquilinoNombre: emailInquilino
         ? emailInquilino.split("@")[0]
         : "Pendiente de vincular",
       inquilinoEmail: emailInquilino || "",
+      inquilinos: emailInquilino
+        ? [
+            {
+              nombre: emailInquilino.split("@")[0],
+              email: emailInquilino,
+              rol: "titular",
+            },
+          ]
+        : [],
+      propietarios: [
+        {
+          nombre: usuario?.nombre || "Propietario",
+          email: usuario?.email || "",
+          rol: "titular",
+        },
+      ],
       fotosEstadoInicial: [],
+      comunicaciones: [],
       movimientos: [
         {
           id: `mov-init-${Date.now()}`,
@@ -1032,7 +1835,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           periodoMes: "Mes 1",
           importeEur: rentaBaseEur,
           estado: "pendiente",
-          fechaVencimiento: "Día 5",
+          fechaVencimiento: formatearDiaPago(diaPagoMes, rangoPagoFin),
         },
       ],
       incidencias: [],
@@ -1053,7 +1856,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           nombre_completo: usuario.nombre,
           rol: usuario.rol,
         });
-        return { ok: true, mensaje: `Vivienda ${limpio} vinculada correctamente.` };
+        return {
+          ok: true,
+          mensaje: `Vivienda ${limpio} vinculada correctamente.`,
+        };
       }
       return {
         ok: false,
@@ -1079,6 +1885,125 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  const vincularCopropietarioPorCodigo = async (codigo: string) => {
+    const limpio = codigo.trim().toUpperCase();
+    if (usuario && !usuario.esPro && viviendas.length >= 1) {
+      return {
+        ok: false,
+        mensaje:
+          "Ya gestionas 1 vivienda con el Plan Gratis. Para gestionar más de 1 piso (propio o compartido) necesitas el Plan PRO.",
+      };
+    }
+    if (usuario && !usuario.esDemo && supabase && usuario.id) {
+      const { data, error } = await supabase.rpc(
+        "vincular_copropietario_por_codigo",
+        { p_codigo: limpio }
+      );
+      if (!error && data?.ok) {
+        await cargarDatosRealesSupabase(usuario.id, usuario.email, {
+          nombre_completo: usuario.nombre,
+          rol: usuario.rol,
+        });
+        return {
+          ok: true,
+          mensaje: `Vivienda compartida (${limpio}) vinculada a tu panel.`,
+        };
+      }
+      return {
+        ok: false,
+        mensaje:
+          data?.error ||
+          error?.message ||
+          `No se pudo vincular el código de copropietario "${limpio}".`,
+      };
+    }
+    return {
+      ok: true,
+      mensaje: `Modo demo: vivienda compartida ${limpio} lista para gestionar.`,
+    };
+  };
+
+  const invitarParticipanteEmail = async (
+    contratoId: string,
+    tipo: "inquilino" | "propietario",
+    email: string,
+    nombre?: string
+  ): Promise<{ ok: boolean; mensaje: string }> => {
+    const emailLimpio = email.trim().toLowerCase();
+    if (!emailLimpio || !emailLimpio.includes("@")) {
+      return { ok: false, mensaje: "Introduce un correo electrónico válido." };
+    }
+    const viv = viviendas.find((v) => v.id === contratoId);
+    if (!viv) return { ok: false, mensaje: "Vivienda no encontrada." };
+
+    const nuevoParticipante: ParticipanteVivienda = {
+      nombre: nombre?.trim() || emailLimpio.split("@")[0],
+      email: emailLimpio,
+      rol: tipo === "propietario" ? "gestor" : "cotitular",
+    };
+
+    setViviendas((prev) =>
+      prev.map((v) => {
+        if (v.id !== contratoId) return v;
+        if (tipo === "inquilino") {
+          const lista = v.inquilinos || [];
+          if (lista.some((p) => p.email.toLowerCase() === emailLimpio)) {
+            return v;
+          }
+          return {
+            ...v,
+            inquilinoEmail: v.inquilinoEmail || emailLimpio,
+            inquilinos: [...lista, nuevoParticipante],
+          };
+        }
+        const lista = v.propietarios || [];
+        if (lista.some((p) => p.email.toLowerCase() === emailLimpio)) {
+          return v;
+        }
+        return { ...v, propietarios: [...lista, nuevoParticipante] };
+      })
+    );
+
+    const codigo =
+      tipo === "propietario"
+        ? viv.codigoCopropietario || `CO-${viv.codigoVinculacion}`
+        : viv.codigoVinculacion;
+    const base =
+      typeof window !== "undefined"
+        ? window.location.origin
+        : "https://techo-y-hecho.vercel.app";
+    const enlace = `${base}/acceso?modo=register&rol=${tipo}&codigo=${encodeURIComponent(
+      codigo
+    )}`;
+
+    // Intentar enviar invitación por email si Resend está activo (sin bloquear si no)
+    try {
+      await fetch("/api/email/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: emailLimpio,
+          subject: `Invitación a gestionar ${viv.alias} en Techo y Hecho`,
+          text: `Hola,\n\nTe han invitado como ${
+            tipo === "propietario" ? "copropietario/gestor" : "inquilino"
+          } de la vivienda ${viv.direccion} en Techo y Hecho.\n\nCódigo de acceso: ${codigo}\nEnlace directo: ${enlace}\n\n(Recuerda: si gestionas más de 1 piso como propietario necesitarás el Plan PRO).`,
+        }),
+      });
+    } catch {
+      // Silencioso
+    }
+
+    mostrarToast(
+      `${
+        tipo === "propietario" ? "Copropietario" : "Inquilino"
+      } añadido. Comparte el código ${codigo} o el enlace de WhatsApp.`
+    );
+    return {
+      ok: true,
+      mensaje: `Añadido ${emailLimpio}. Código para vincularse: ${codigo}.`,
+    };
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -1090,10 +2015,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         viviendas,
         viviendaActiva,
         seleccionarVivienda,
+        notificaciones,
+        comunicaciones,
+        marcarNotificacionLeida,
+        actualizarPreferenciaEmail,
         entrarDemo,
         iniciarSesionSupabase,
         registrarSupabase,
         cerrarSesion,
+        eliminarCuenta,
         marcarMovimientoPagado,
         verificarMovimientoPropietario,
         crearMovimiento,
@@ -1110,9 +2040,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         guardarPresentacionInquilino,
         guardarSolvenciaIntegrada,
         actualizarRentaAnual,
+        editarRentaYDiaPago,
+        borrarVivienda,
         finalizarArrendamiento,
+        enviarComunicacionLegal,
         crearNuevaVivienda,
         vincularPorCodigo,
+        vincularCopropietarioPorCodigo,
+        invitarParticipanteEmail,
       }}
     >
       {children}

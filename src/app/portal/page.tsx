@@ -3,20 +3,55 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
+  AlertTriangle,
   ArrowRight,
   Award,
   Check,
   Copy,
   CreditCard,
+  Download,
+  FileText,
   KeyRound,
+  Mail,
   Scale,
   Wrench,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { useApp } from "@/components/AppContext";
+import { formatearDiaPago, useApp } from "@/components/AppContext";
+import CuentaAjustesCard from "@/components/CuentaAjustesCard";
+import { evaluarAvisosLegalesContrato } from "@/lib/legal-dates";
+import type { ComunicacionLegal } from "@/lib/demo-data";
+
+function descargarPdfBase64(base64: string, filename: string) {
+  try {
+    const clean = base64.includes(",") ? base64.split(",")[1] : base64;
+    const binary = window.atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch {
+    // Fallback silencioso
+  }
+}
 
 export default function PortalInquilinoPage() {
-  const { usuario, viviendaActiva, vincularPorCodigo } = useApp();
+  const {
+    usuario,
+    viviendaActiva,
+    comunicaciones,
+    vincularPorCodigo,
+    actualizarPreferenciaEmail,
+  } = useApp();
   const [copiado, setCopiado] = useState(false);
   const [mostrarVincular, setMostrarVincular] = useState(false);
   const [codigoInput, setCodigoInput] = useState("");
@@ -79,7 +114,10 @@ export default function PortalInquilinoPage() {
                 <strong>Pasaporte de Solvencia</strong> para buscar piso.
               </p>
 
-              <form onSubmit={handleVincular} className="flex flex-col sm:flex-row gap-2.5">
+              <form
+                onSubmit={handleVincular}
+                className="flex flex-col sm:flex-row gap-2.5"
+              >
                 <input
                   type="text"
                   value={codigoInput}
@@ -95,7 +133,9 @@ export default function PortalInquilinoPage() {
                 </button>
               </form>
               {msgVinculo && (
-                <p className="text-xs font-semibold text-secondary">{msgVinculo}</p>
+                <p className="text-xs font-semibold text-secondary">
+                  {msgVinculo}
+                </p>
               )}
 
               <div className="pt-2 flex flex-wrap gap-3">
@@ -116,6 +156,8 @@ export default function PortalInquilinoPage() {
               </div>
             </div>
           </div>
+
+          <CuentaAjustesCard />
         </div>
       </AppShell>
     );
@@ -135,6 +177,23 @@ export default function PortalInquilinoPage() {
       i.estado !== "descuento_aplicado"
   );
 
+  const avisosLegales = evaluarAvisosLegalesContrato({
+    fechaInicio: viviendaActiva.fechaInicio,
+    fechaFin: viviendaActiva.fechaFin || null,
+    ultimaActualizacionRenta: viviendaActiva.ultimaActualizacionRenta || null,
+    tipoContrato: viviendaActiva.tipoContrato,
+    estadoContrato: viviendaActiva.estadoContrato || "activo",
+  }).filter((a) => a.destinatario === "inquilino" || a.destinatario === "ambos");
+
+  const comunicacionesContrato: ComunicacionLegal[] = [
+    ...(viviendaActiva.comunicaciones || []),
+    ...comunicaciones.filter(
+      (c) =>
+        c.contratoId === viviendaActiva.id &&
+        !(viviendaActiva.comunicaciones || []).some((vc) => vc.id === c.id)
+    ),
+  ];
+
   const copiarCodigo = () => {
     navigator.clipboard?.writeText(viviendaActiva.codigoVinculacion);
     setCopiado(true);
@@ -144,6 +203,28 @@ export default function PortalInquilinoPage() {
   return (
     <AppShell>
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-8 animate-enter">
+        {/* Avisos legales previos para el inquilino */}
+        {avisosLegales.length > 0 && (
+          <div className="space-y-2.5">
+            {avisosLegales.map((aviso) => (
+              <div
+                key={aviso.id}
+                className={`p-4 rounded-2xl border flex items-start gap-3 text-xs ${
+                  aviso.severidad === "urgent"
+                    ? "bg-red-50 border-red-200 text-red-950"
+                    : "bg-amber-50 border-amber-200 text-amber-950"
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="block">{aviso.titulo}</strong>
+                  <p className="mt-0.5 leading-relaxed">{aviso.mensaje}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Cabecera sencilla + Foto vivienda */}
         <section className="bg-surface-container-lowest rounded-2xl overflow-hidden border border-outline-variant/40 shadow-xs grid grid-cols-1 md:grid-cols-12">
           <div className="md:col-span-5 h-48 md:h-auto relative">
@@ -186,6 +267,13 @@ export default function PortalInquilinoPage() {
                 {viviendaActiva.direccion} · Renta oficial:{" "}
                 <strong className="text-primary whitespace-nowrap">
                   {viviendaActiva.rentaBaseEur.toFixed(2)} €/mes
+                </strong>{" "}
+                · Pago:{" "}
+                <strong className="text-primary">
+                  {formatearDiaPago(
+                    viviendaActiva.diaPagoMes,
+                    viviendaActiva.rangoPagoFin
+                  )}
                 </strong>
               </p>
             </div>
@@ -321,6 +409,93 @@ export default function PortalInquilinoPage() {
           </Link>
         </section>
 
+        {/* Bandeja de Comunicaciones Oficiales */}
+        <section className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-secondary inline-flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5" />
+                Bandeja de Comunicaciones Oficiales
+              </span>
+              <h2 className="font-editorial text-2xl text-primary font-normal">
+                Notificaciones legales del contrato
+              </h2>
+            </div>
+
+            {usuario && (
+              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-container-low text-xs font-semibold text-primary cursor-pointer self-start sm:self-center">
+                <Mail className="w-3.5 h-3.5 text-secondary" />
+                <input
+                  type="checkbox"
+                  checked={usuario.notificacionesEmail}
+                  onChange={(e) => actualizarPreferenciaEmail(e.target.checked)}
+                />
+                Recibir copia en {usuario.email}
+              </label>
+            )}
+          </div>
+
+          {comunicacionesContrato.length === 0 ? (
+            <div className="p-6 rounded-xl bg-surface-container-low text-center text-xs text-on-surface-variant">
+              Todavía no tienes comunicados oficiales en este contrato. Cuando
+              tu propietario emita una actualización anual de renta o un
+              documento de fin de contrato en PDF, aparecerá aquí con copia
+              descargable.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {comunicacionesContrato.map((com) => (
+                <article
+                  key={com.id}
+                  className="p-4 rounded-xl bg-surface-container-low border border-outline-variant/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold uppercase">
+                        {com.tipo === "fin_contrato"
+                          ? "Fin de contrato"
+                          : com.tipo === "actualizacion_renta"
+                          ? "Actualización de renta"
+                          : "Aviso legal"}
+                      </span>
+                      <span className="text-[11px] text-outline">
+                        {com.fecha}
+                      </span>
+                      {com.enviadoEmail && (
+                        <span className="text-[11px] text-emerald-800 font-semibold">
+                          · Enviado también por email
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-sm font-bold text-primary">
+                      {com.asunto}
+                    </h3>
+                    <p className="text-xs text-on-surface-variant whitespace-pre-line leading-relaxed">
+                      {com.cuerpo}
+                    </p>
+                  </div>
+
+                  {com.pdfBase64 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        descargarPdfBase64(
+                          com.pdfBase64!,
+                          com.pdfNombre || `Comunicado_${com.tipo}.pdf`
+                        )
+                      }
+                      className="btn-press shrink-0 px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Descargar PDF
+                    </button>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Banner Pasaporte integrado */}
         <Link
           href="/pasaporte"
@@ -345,6 +520,9 @@ export default function PortalInquilinoPage() {
             Abrir pasaporte <ArrowRight className="w-3.5 h-3.5" />
           </span>
         </Link>
+
+        {/* Ajustes de cuenta: push, email y baja con doble confirmación */}
+        <CuentaAjustesCard />
       </div>
     </AppShell>
   );

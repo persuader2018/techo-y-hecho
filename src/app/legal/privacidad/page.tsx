@@ -45,10 +45,21 @@ export default function PrivacidadPage() {
             Puedes ejercer en cualquier momento tus derechos de acceso,
             rectificación, supresión, oposición, portabilidad y limitación del
             tratamiento escribiendo a{" "}
-            <span className="text-primary font-medium">
-              privacidad@techoyhecho.example
-            </span>{" "}
-            o ante la Agencia Española de Protección de Datos (AEPD).
+            <a
+              href="mailto:josejavier.fernandezroman@gmail.com"
+              className="text-primary font-medium underline underline-offset-2"
+            >
+              josejavier.fernandezroman@gmail.com
+            </a>{" "}
+            o ante la Agencia Española de Protección de Datos (AEPD). También
+            puedes solicitar la{" "}
+            <a
+              href="/legal/eliminar-cuenta"
+              className="text-secondary font-medium underline underline-offset-2"
+            >
+              eliminación completa de tu cuenta y datos personales
+            </a>{" "}
+            directamente desde la aplicación.
           </p>
         </div>
       </article>

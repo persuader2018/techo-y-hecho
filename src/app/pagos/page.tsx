@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -14,7 +14,11 @@ import {
   Zap,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { useApp } from "@/components/AppContext";
+import {
+  formatearDiaPago,
+  isAndroidTwa,
+  useApp,
+} from "@/components/AppContext";
 import type { MovimientoDemo } from "@/lib/demo-data";
 
 type SubTab = "rentas" | "suministros" | "nuevo";
@@ -58,6 +62,11 @@ export default function PagosPage() {
   } | null>(null);
   const [errorIa, setErrorIa] = useState<string | null>(null);
   const [stripeInfo, setStripeInfo] = useState<string | null>(null);
+  const [enAppAndroid, setEnAppAndroid] = useState(false);
+
+  useEffect(() => {
+    setEnAppAndroid(isAndroidTwa());
+  }, []);
 
   // Separación clara: Rentas vs Suministros
   if (!viviendaActiva) {
@@ -119,6 +128,11 @@ export default function PagosPage() {
     ...resumenCategorias.map((c) => c.total)
   );
 
+  const diaPagoTexto = formatearDiaPago(
+    viviendaActiva.diaPagoMes,
+    viviendaActiva.rangoPagoFin
+  );
+
   const handleCrearRecibo = (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(importe);
@@ -128,7 +142,7 @@ export default function PagosPage() {
       concepto: concepto.trim(),
       periodoMes: periodo,
       importeEur: num,
-      fechaVencimiento: "05 Dic 2026",
+      fechaVencimiento: `${diaPagoTexto} (${periodo})`,
     });
     setConcepto("");
     setImporte("");
@@ -178,7 +192,8 @@ export default function PagosPage() {
               {esPropietario ? "Recibos y Verificación de Pagos" : "Mis Pagos y Facturas"}
             </h1>
             <p className="text-sm text-on-surface-variant mt-1">
-              {viviendaActiva.alias} ·{" "}
+              {viviendaActiva.alias} · Pago habitual:{" "}
+              <strong className="text-primary">{diaPagoTexto}</strong> ·{" "}
               {esPropietario
                 ? "Pasa los recibos al inquilino y verifica cuando los haya abonado"
                 : "Consulta los recibos pasados por tu propietario y márcalos como pagados"}
@@ -380,15 +395,17 @@ export default function PagosPage() {
                           >
                             Marcar pagado
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => probarStripe(mov)}
-                            className="btn-press px-3 py-2 rounded-xl bg-surface-container text-primary text-xs font-semibold inline-flex items-center gap-1"
-                            title="Stripe preparado pero inactivo"
-                          >
-                            <CreditCard className="w-3.5 h-3.5" />
-                            Stripe
-                          </button>
+                          {!enAppAndroid && (
+                            <button
+                              type="button"
+                              onClick={() => probarStripe(mov)}
+                              className="btn-press px-3 py-2 rounded-xl bg-surface-container text-primary text-xs font-semibold inline-flex items-center gap-1"
+                              title="Stripe preparado pero inactivo"
+                            >
+                              <CreditCard className="w-3.5 h-3.5" />
+                              Stripe
+                            </button>
+                          )}
                         </div>
                       )}
 
@@ -468,7 +485,7 @@ export default function PagosPage() {
                         concepto: resultadoIa.concepto,
                         periodoMes: resultadoIa.periodo_mes || "Noviembre 2026",
                         importeEur: Number(resultadoIa.importe_total_eur) || 0,
-                        fechaVencimiento: "05 Dic 2026",
+                        fechaVencimiento: `${diaPagoTexto} (${resultadoIa.periodo_mes || periodo})`,
                       });
                       setResultadoIa(null);
                       setTab("suministros");

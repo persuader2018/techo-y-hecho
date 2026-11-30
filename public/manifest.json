@@ -1,18 +1,35 @@
 {
+  "id": "/",
   "name": "Techo y Hecho — Gestión de Alquiler Residencial",
   "short_name": "Techo y Hecho",
-  "description": "Plataforma editorial y transparente para la gestión diaria entre propietarios e inquilinos en España. Ley 12/2023, RDL 29/2026 e IA jurídica.",
-  "start_url": "/",
+  "description": "Plataforma clara y transparente para gestionar tu alquiler en España: recibos legales, averías con IA, comunicaciones oficiales y avisos de contrato.",
+  "start_url": "/?source=twa",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#fbf9f4",
   "theme_color": "#161513",
   "lang": "es-ES",
+  "dir": "ltr",
+  "categories": ["business", "finance", "lifestyle"],
   "icons": [
     {
-      "src": "/images/logo-techoyhecho.jpg",
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
       "sizes": "512x512",
-      "type": "image/jpeg",
-      "purpose": "any maskable"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }
