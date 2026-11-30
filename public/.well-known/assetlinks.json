@@ -1,11 +1,13 @@
 [
   {
-    "relation": ["delegate_permission/common.handle_all_urls"],
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
     "target": {
       "namespace": "android_app",
       "package_name": "app.vercel.techo_y_hecho",
       "sha256_cert_fingerprints": [
-        "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"
+        "44:9B:67:24:99:03:49:7B:C1:D6:1D:C2:1B:A9:D4:FA:14:E6:46:A7:53:D3:1A:C8:38:D6:8A:9C:B5:A7:5D:3E"
       ]
     }
   }
