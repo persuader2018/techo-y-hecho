@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Award,
   Check,
+  CheckCircle2,
   Copy,
   CreditCard,
   Download,
@@ -18,7 +19,6 @@ import {
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { formatearDiaPago, useApp } from "@/components/AppContext";
-import CuentaAjustesCard from "@/components/CuentaAjustesCard";
 import { evaluarAvisosLegalesContrato } from "@/lib/legal-dates";
 import type { ComunicacionLegal } from "@/lib/demo-data";
 
@@ -156,8 +156,6 @@ export default function PortalInquilinoPage() {
               </div>
             </div>
           </div>
-
-          <CuentaAjustesCard />
         </div>
       </AppShell>
     );
@@ -258,6 +256,15 @@ export default function PortalInquilinoPage() {
                     ? "Contrato finalizado"
                     : `Fianza: ${viviendaActiva.fianzaEur} €`}
                 </span>
+                {viviendaActiva.estadoInicialValidadoInquilino && (
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Estado inicial: Validado
+                    {viviendaActiva.estadoInicialValidadoFecha
+                      ? ` (${viviendaActiva.estadoInicialValidadoFecha})`
+                      : ""}
+                  </span>
+                )}
               </div>
 
               <h1 className="font-editorial text-3xl sm:text-4xl text-primary font-normal">
@@ -317,8 +324,14 @@ export default function PortalInquilinoPage() {
           </form>
         )}
 
-        {/* 3 Tarjetas de acción directa */}
-        <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        {/* Tarjetas de acción directa (oculta Averías si el propietario la desactivó en PRO) */}
+        <section
+          className={`grid grid-cols-1 gap-5 ${
+            viviendaActiva.averiasHabilitadas !== false
+              ? "md:grid-cols-3"
+              : "md:grid-cols-2"
+          }`}
+        >
           <Link
             href="/pagos"
             className="editorial-card bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 shadow-xs flex flex-col justify-between gap-5"
@@ -352,36 +365,38 @@ export default function PortalInquilinoPage() {
             </span>
           </Link>
 
-          <Link
-            href="/averias"
-            className="editorial-card bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 shadow-xs flex flex-col justify-between gap-5"
-          >
-            <div className="flex items-center justify-between">
-              <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
-                <Wrench className="w-5 h-5" />
+          {viviendaActiva.averiasHabilitadas !== false && (
+            <Link
+              href="/averias"
+              className="editorial-card bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 shadow-xs flex flex-col justify-between gap-5"
+            >
+              <div className="flex items-center justify-between">
+                <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                  <Wrench className="w-5 h-5" />
+                </div>
+                <span
+                  className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                    averiasActivas.length > 0
+                      ? "bg-amber-100 text-amber-900"
+                      : "bg-emerald-100 text-emerald-900"
+                  }`}
+                >
+                  {averiasActivas.length} activas
+                </span>
               </div>
-              <span
-                className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                  averiasActivas.length > 0
-                    ? "bg-amber-100 text-amber-900"
-                    : "bg-emerald-100 text-emerald-900"
-                }`}
-              >
-                {averiasActivas.length} activas
+              <div>
+                <h2 className="font-editorial text-2xl text-primary">
+                  Averías y Fotos
+                </h2>
+                <p className="text-xs text-on-surface-variant mt-1">
+                  Sube fotos, consulta quién paga y da tu conformidad al arreglar.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-primary inline-flex items-center gap-1">
+                Gestionar averías <ArrowRight className="w-3.5 h-3.5" />
               </span>
-            </div>
-            <div>
-              <h2 className="font-editorial text-2xl text-primary">
-                Averías y Fotos
-              </h2>
-              <p className="text-xs text-on-surface-variant mt-1">
-                Sube fotos, consulta quién paga y da tu conformidad al arreglar.
-              </p>
-            </div>
-            <span className="text-xs font-semibold text-primary inline-flex items-center gap-1">
-              Gestionar averías <ArrowRight className="w-3.5 h-3.5" />
-            </span>
-          </Link>
+            </Link>
+          )}
 
           <Link
             href="/contrato"
@@ -520,9 +535,6 @@ export default function PortalInquilinoPage() {
             Abrir pasaporte <ArrowRight className="w-3.5 h-3.5" />
           </span>
         </Link>
-
-        {/* Ajustes de cuenta: push, email y baja con doble confirmación */}
-        <CuentaAjustesCard />
       </div>
     </AppShell>
   );

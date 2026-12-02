@@ -183,6 +183,14 @@ interface AppContextType {
     email: string,
     nombre?: string
   ) => Promise<{ ok: boolean; mensaje: string }>;
+  toggleAveriasVivienda: (
+    viviendaContratoId: string,
+    habilitadas: boolean
+  ) => Promise<{ ok: boolean; mensaje: string }>;
+  guardarConfigAvisoImpago: (
+    contratoId: string,
+    datos: { emailsImpagoIaActivos: boolean; plantillaAvisoImpago: string }
+  ) => Promise<{ ok: boolean; mensaje: string }>;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -290,6 +298,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               : true,
           stripeSubscriptionStatus: perfil?.stripe_subscription_status || null,
         });
+
+        // 1b. Sincronizar recibo mensual del día 1 y avisos de vencimiento en backend
+        try {
+          const { data: sess } = await supabase.auth.getSession();
+          const token = sess.session?.access_token;
+          if (token) {
+            await fetch("/api/rentas/sync", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+            });
+          }
+        } catch {
+          // Sincronización no bloqueante si el endpoint aún no responde
+        }
 
         // 2. Contratos directos + multi-propietario + multi-inquilino (con fallback si aún no existen las tablas)
         const { data: contratosDirectos } = await supabase
@@ -452,8 +477,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             estado: (m.estado_pago as MovimientoDemo["estado"]) || "pendiente",
             fechaVencimiento: m.fecha_vencimiento
               ? String(m.fecha_vencimiento)
+              : m.fecha_limite_pago
+              ? String(m.fecha_limite_pago)
               : etiquetaVencimiento,
             fechaPago: m.fecha_pago ? String(m.fecha_pago) : undefined,
+            mesReferencia: m.mes_referencia
+              ? String(m.mes_referencia)
+              : undefined,
+            fechaLimitePago: m.fecha_limite_pago
+              ? String(m.fecha_limite_pago)
+              : undefined,
+            avisoVencidoEnviadoEn: m.aviso_vencido_enviado_en
+              ? String(m.aviso_vencido_enviado_en)
+              : undefined,
           }));
 
           const incs: IncidenciaDemo[] = (
@@ -541,6 +577,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             rentaBaseEur: Number(c.renta_mensual_eur || 0),
             diaPagoMes: diaPago,
             rangoPagoFin: rangoFin,
+            averiasHabilitadas: v.averias_habilitadas !== false,
+            emailsImpagoIaActivos: c.emails_impago_ia_activos !== false,
+            plantillaAvisoImpago: c.plantilla_aviso_impago
+              ? String(c.plantilla_aviso_impago)
+              : undefined,
             fianzaEur: Number(c.fianza_eur || 0),
             organismoFianza: String(
               c.organismo_fianza || "Organismo Autonómico de Fianzas"
@@ -985,18 +1026,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const verificarMovimientoPropietario = async (movId: string) => {
+    const fechaIso = new Date().toISOString().slice(0, 10);
+    const actual = viviendaActiva?.movimientos.find((m) => m.id === movId);
+    const fechaFinal = actual?.fechaPago || fechaIso;
     if (usuario && !usuario.esDemo && supabase) {
       await supabase
         .from("movimientos")
-        .update({ estado_pago: "verificado_propietario" })
+        .update({
+          estado_pago: "verificado_propietario",
+          fecha_pago: fechaFinal,
+        })
         .eq("id", movId);
     }
     actualizarVivienda((v) => ({
       ...v,
       movimientos: v.movimientos.map((m) =>
-        m.id === movId ? { ...m, estado: "verificado_propietario" } : m
+        m.id === movId
+          ? {
+              ...m,
+              estado: "verificado_propietario",
+              fechaPago: m.fechaPago || fechaIso,
+            }
+          : m
       ),
     }));
+    mostrarToast("Pago confirmado y marcado como pagado.");
   };
 
   const crearMovimiento = async (mov: Omit<MovimientoDemo, "id" | "estado">) => {
@@ -1560,20 +1614,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       year: "numeric",
     });
     if (usuario && !usuario.esDemo && supabase) {
-      await supabase
+      const { error } = await supabase
         .from("contratos")
         .update({
           estado_inicial_validado_inquilino: true,
           estado_inicial_validado_en: fechaIso,
         })
         .eq("id", viviendaActiva.id);
+      if (error) {
+        mostrarToast(
+          "No se pudo guardar la validación en la base de datos. Inténtalo de nuevo en unos segundos."
+        );
+        return;
+      }
     }
     actualizarVivienda((v) => ({
       ...v,
       estadoInicialValidadoInquilino: true,
       estadoInicialValidadoFecha: fechaCorta,
     }));
-    mostrarToast("Estado inicial validado y sellado con fecha de hoy.");
+    mostrarToast("Estado inicial validado y guardado con fecha de hoy.");
   };
 
   const subirDocumentoContrato = async (
@@ -2004,6 +2064,89 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   };
 
+  const toggleAveriasVivienda = async (
+    viviendaContratoId: string,
+    habilitadas: boolean
+  ): Promise<{ ok: boolean; mensaje: string }> => {
+    if (usuario && !usuario.esPro) {
+      const msg =
+        "Desactivar la sección de averías y expedientes para el inquilino es una ventaja del Plan PRO.";
+      mostrarToast(msg);
+      return { ok: false, mensaje: msg };
+    }
+    const viv = viviendas.find((v) => v.id === viviendaContratoId);
+    if (!viv) {
+      return { ok: false, mensaje: "Vivienda no encontrada." };
+    }
+
+    if (usuario && !usuario.esDemo && supabase && viv.viviendaId) {
+      const { error } = await supabase
+        .from("viviendas")
+        .update({ averias_habilitadas: habilitadas })
+        .eq("id", viv.viviendaId);
+      if (error) {
+        return {
+          ok: false,
+          mensaje: "No se pudo actualizar esta opción en la base de datos.",
+        };
+      }
+    }
+
+    setViviendas((prev) =>
+      prev.map((v) =>
+        v.id === viviendaContratoId
+          ? { ...v, averiasHabilitadas: habilitadas }
+          : v
+      )
+    );
+    const msg = habilitadas
+      ? "Expedientes y averías activados para esta vivienda."
+      : "Expedientes y averías ocultados para el inquilino en esta vivienda.";
+    mostrarToast(msg);
+    return { ok: true, mensaje: msg };
+  };
+
+  const guardarConfigAvisoImpago = async (
+    contratoId: string,
+    datos: { emailsImpagoIaActivos: boolean; plantillaAvisoImpago: string }
+  ): Promise<{ ok: boolean; mensaje: string }> => {
+    if (usuario && !usuario.esPro) {
+      const msg =
+        "Los avisos automáticos por impago con IA y email son exclusivos del Plan PRO.";
+      mostrarToast(msg);
+      return { ok: false, mensaje: msg };
+    }
+    if (usuario && !usuario.esDemo && supabase) {
+      const { error } = await supabase
+        .from("contratos")
+        .update({
+          emails_impago_ia_activos: datos.emailsImpagoIaActivos,
+          plantilla_aviso_impago: datos.plantillaAvisoImpago.trim() || null,
+        })
+        .eq("id", contratoId);
+      if (error) {
+        return {
+          ok: false,
+          mensaje: "No se pudo guardar la configuración de aviso por impago.",
+        };
+      }
+    }
+    setViviendas((prev) =>
+      prev.map((v) =>
+        v.id === contratoId
+          ? {
+              ...v,
+              emailsImpagoIaActivos: datos.emailsImpagoIaActivos,
+              plantillaAvisoImpago: datos.plantillaAvisoImpago.trim(),
+            }
+          : v
+      )
+    );
+    const msg = "Configuración y texto del aviso por impago guardados.";
+    mostrarToast(msg);
+    return { ok: true, mensaje: msg };
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -2048,6 +2191,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         vincularPorCodigo,
         vincularCopropietarioPorCodigo,
         invitarParticipanteEmail,
+        toggleAveriasVivienda,
+        guardarConfigAvisoImpago,
       }}
     >
       {children}

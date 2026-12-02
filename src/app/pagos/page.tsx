@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
+  AlertTriangle,
+  Camera,
   CheckCircle2,
   Clock,
-  CreditCard,
   Droplets,
+  FileUp,
   Flame,
   Home,
   Plus,
@@ -14,11 +16,8 @@ import {
   Zap,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import {
-  formatearDiaPago,
-  isAndroidTwa,
-  useApp,
-} from "@/components/AppContext";
+import { formatearDiaPago, useApp } from "@/components/AppContext";
+import { estaRentaVencida } from "@/lib/impago-legal";
 import type { MovimientoDemo } from "@/lib/demo-data";
 
 type SubTab = "rentas" | "suministros" | "nuevo";
@@ -45,30 +44,24 @@ export default function PagosPage() {
   // Nuevo recibo manual
   const [tipoRecibo, setTipoRecibo] = useState<MovimientoDemo["tipo"]>("luz");
   const [concepto, setConcepto] = useState("");
-  const [periodo, setPeriodo] = useState("Noviembre 2026");
+  const [periodo, setPeriodo] = useState("Diciembre 2026");
   const [importe, setImporte] = useState("");
 
-  // Lector OCR IA
-  const [textoFactura, setTextoFactura] = useState(
-    "Iberdrola Clientes · Factura electricidad Noviembre 2026 · Consumo 192 kWh · Total a pagar: 58,90 EUR"
-  );
+  // Lector OCR IA (PDF + Foto cámara/galería + texto opcional)
+  const [textoFactura, setTextoFactura] = useState("");
+  const [archivoFactura, setArchivoFactura] = useState<File | null>(null);
   const [analizandoIa, setAnalizandoIa] = useState(false);
   const [resultadoIa, setResultadoIa] = useState<{
     tipo: string;
     concepto: string;
+    proveedor?: string;
+    fecha?: string;
     periodo_mes: string;
     importe_total_eur: number;
     recomendacion_ahorro?: string;
   } | null>(null);
   const [errorIa, setErrorIa] = useState<string | null>(null);
-  const [stripeInfo, setStripeInfo] = useState<string | null>(null);
-  const [enAppAndroid, setEnAppAndroid] = useState(false);
 
-  useEffect(() => {
-    setEnAppAndroid(isAndroidTwa());
-  }, []);
-
-  // Separación clara: Rentas vs Suministros
   if (!viviendaActiva) {
     return (
       <AppShell>
@@ -116,17 +109,13 @@ export default function PagosPage() {
   const totalPagadoActual = sumarEstado(listaActual, "pagado");
   const totalPendienteActual = sumarEstado(listaActual, "pendiente");
 
-  // Agrupado de suministros por categoría
   const resumenCategorias = CATEGORIAS_SUMINISTROS.map((cat) => {
     const items = suministros.filter((s) => s.tipo === cat.key);
     const pagado = sumarEstado(items, "pagado");
     const pendiente = sumarEstado(items, "pendiente");
     return { ...cat, pagado, pendiente, total: pagado + pendiente };
   });
-  const maxCategoria = Math.max(
-    1,
-    ...resumenCategorias.map((c) => c.total)
-  );
+  const maxCategoria = Math.max(1, ...resumenCategorias.map((c) => c.total));
 
   const diaPagoTexto = formatearDiaPago(
     viviendaActiva.diaPagoMes,
@@ -149,16 +138,37 @@ export default function PagosPage() {
     setTab(tipoRecibo === "renta" ? "rentas" : "suministros");
   };
 
-  const analizarFacturaConIA = async () => {
+  const analizarFacturaConIA = async (fileOverride?: File) => {
+    const fileToSend = fileOverride ?? archivoFactura;
+    if (!fileToSend && !textoFactura.trim()) {
+      setErrorIa(
+        "Sube un PDF, haz una foto al recibo o pega el texto de la factura para analizarla."
+      );
+      return;
+    }
+
     setAnalizandoIa(true);
     setErrorIa(null);
     setResultadoIa(null);
     try {
-      const res = await fetch("/api/ia/suministros", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ textoFactura }),
-      });
+      let res: Response;
+      if (fileToSend) {
+        const fd = new FormData();
+        fd.append("file", fileToSend);
+        if (textoFactura.trim()) {
+          fd.append("textoFactura", textoFactura.trim());
+        }
+        res = await fetch("/api/ia/suministros", {
+          method: "POST",
+          body: fd,
+        });
+      } else {
+        res = await fetch("/api/ia/suministros", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ textoFactura: textoFactura.trim() }),
+        });
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Error al analizar factura");
       setResultadoIa(data);
@@ -169,17 +179,12 @@ export default function PagosPage() {
     }
   };
 
-  const probarStripe = async (mov: MovimientoDemo) => {
-    const res = await fetch("/api/stripe/checkout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        concepto: mov.concepto,
-        importeEur: mov.importeEur,
-      }),
-    });
-    const data = await res.json();
-    setStripeInfo(data.mensaje || "Stripe preparado en modo inactivo.");
+  const handleSeleccionArchivo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setArchivoFactura(file);
+    void analizarFacturaConIA(file);
+    e.target.value = "";
   };
 
   return (
@@ -189,18 +194,19 @@ export default function PagosPage() {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 className="font-editorial text-3xl sm:text-4xl text-primary font-normal">
-              {esPropietario ? "Recibos y Verificación de Pagos" : "Mis Pagos y Facturas"}
+              {esPropietario
+                ? "Recibos y Verificación de Pagos"
+                : "Mis Pagos y Facturas"}
             </h1>
             <p className="text-sm text-on-surface-variant mt-1">
               {viviendaActiva.alias} · Pago habitual:{" "}
               <strong className="text-primary">{diaPagoTexto}</strong> ·{" "}
               {esPropietario
-                ? "Pasa los recibos al inquilino y verifica cuando los haya abonado"
-                : "Consulta los recibos pasados por tu propietario y márcalos como pagados"}
+                ? "Pasa recibos, verifica pagos o márcalos pagados directamente"
+                : "Consulta los recibos de tu vivienda y márcalos como pagados"}
             </p>
           </div>
 
-          {/* Submenú de pestañas según rol: SOLO el propietario pasa recibos nuevos */}
           <div className="inline-flex bg-surface-container-low p-1 rounded-xl border border-outline-variant/40 self-start sm:self-auto">
             <button
               type="button"
@@ -242,19 +248,6 @@ export default function PagosPage() {
             )}
           </div>
         </div>
-
-        {stripeInfo && (
-          <div className="p-4 rounded-xl bg-secondary-container/70 text-on-secondary-container text-xs flex items-center justify-between gap-4">
-            <span>{stripeInfo}</span>
-            <button
-              type="button"
-              onClick={() => setStripeInfo(null)}
-              className="font-semibold underline shrink-0"
-            >
-              Cerrar
-            </button>
-          </div>
-        )}
 
         {/* Vista RENTAS o SUMINISTROS */}
         {tab !== "nuevo" && (
@@ -338,93 +331,125 @@ export default function PagosPage() {
               </div>
             )}
 
-            {/* Listado limpio y con alto contraste */}
+            {/* Listado limpio y con alto contraste (con resaltado rojo si renta vencida) */}
             <div className="space-y-3">
               {listaActual.map((mov) => {
                 const estaPagado = mov.estado === "verificado_propietario";
                 const esperandoConfirm = mov.estado === "pagado_inquilino";
+                const vencido = estaRentaVencida({
+                  tipo: mov.tipo,
+                  estado: mov.estado,
+                  fechaLimitePago: mov.fechaLimitePago,
+                  mesReferencia: mov.mesReferencia,
+                  diaPagoMes: viviendaActiva.diaPagoMes,
+                  rangoPagoFin: viviendaActiva.rangoPagoFin,
+                });
 
                 return (
                   <div
                     key={mov.id}
-                    className={`rounded-2xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                    className={`rounded-2xl p-5 border space-y-3 ${
                       estaPagado
                         ? "bg-surface-container-lowest border-emerald-200"
                         : esperandoConfirm
                         ? "bg-surface-container-lowest border-sky-200"
+                        : vencido
+                        ? "bg-red-50/70 border-2 border-red-400"
                         : "bg-surface-container-lowest border-amber-300"
                     }`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                            estaPagado
-                              ? "bg-emerald-100 text-emerald-900"
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                              estaPagado
+                                ? "bg-emerald-100 text-emerald-900"
+                                : esperandoConfirm
+                                ? "bg-sky-100 text-sky-900"
+                                : vencido
+                                ? "bg-red-600 text-white"
+                                : "bg-amber-100 text-amber-900"
+                            }`}
+                          >
+                            {estaPagado
+                              ? "Pagado"
                               : esperandoConfirm
-                              ? "bg-sky-100 text-sky-900"
-                              : "bg-amber-100 text-amber-900"
+                              ? "Pagado (pendiente confirmar propietario)"
+                              : vencido
+                              ? "Vencido · Impagado"
+                              : "Pendiente"}
+                          </span>
+                          <span className="text-xs text-outline">
+                            {mov.periodoMes} · Plazo: {mov.fechaVencimiento}
+                          </span>
+                        </div>
+                        <h3 className="font-semibold text-sm text-primary">
+                          {mov.concepto}
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                        <span
+                          className={`font-editorial text-2xl tabular-nums whitespace-nowrap ${
+                            vencido ? "text-red-800" : "text-primary"
                           }`}
                         >
-                          {estaPagado
-                            ? "Pagado y verificado"
-                            : esperandoConfirm
-                            ? "Pagado (falta confirmar casero)"
-                            : "Pendiente"}
+                          {mov.importeEur.toFixed(2)} €
                         </span>
-                        <span className="text-xs text-outline">
-                          {mov.periodoMes} · Vence {mov.fechaVencimiento}
-                        </span>
-                      </div>
-                      <h3 className="font-semibold text-sm text-primary">
-                        {mov.concepto}
-                      </h3>
-                    </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                      <span className="font-editorial text-2xl text-primary tabular-nums whitespace-nowrap">
-                        {mov.importeEur.toFixed(2)} €
-                      </span>
-
-                      {!esPropietario && mov.estado === "pendiente" && (
-                        <div className="flex gap-2">
+                        {/* Inquilino: SOLO botón Marcar como pagado (cero Stripe) */}
+                        {!esPropietario && mov.estado === "pendiente" && (
                           <button
                             type="button"
                             onClick={() => marcarMovimientoPagado(mov.id)}
-                            className="btn-press px-3.5 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold"
+                            className="btn-press px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-semibold"
                           >
-                            Marcar pagado
+                            Marcar como pagado
                           </button>
-                          {!enAppAndroid && (
-                            <button
-                              type="button"
-                              onClick={() => probarStripe(mov)}
-                              className="btn-press px-3 py-2 rounded-xl bg-surface-container text-primary text-xs font-semibold inline-flex items-center gap-1"
-                              title="Stripe preparado pero inactivo"
-                            >
-                              <CreditCard className="w-3.5 h-3.5" />
-                              Stripe
-                            </button>
-                          )}
-                        </div>
-                      )}
+                        )}
 
-                      {esPropietario && mov.estado === "pendiente" && (
-                        <span className="text-xs text-outline font-medium">
-                          Esperando pago del inquilino
-                        </span>
-                      )}
+                        {/* Propietario: puede marcar directamente como pagado incluso si el inquilino no lo marcó */}
+                        {esPropietario && mov.estado === "pendiente" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              verificarMovimientoPropietario(mov.id)
+                            }
+                            className="btn-press px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
+                          >
+                            Marcar pagado (propietario)
+                          </button>
+                        )}
 
-                      {esPropietario && mov.estado === "pagado_inquilino" && (
-                        <button
-                          type="button"
-                          onClick={() => verificarMovimientoPropietario(mov.id)}
-                          className="btn-press px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
-                        >
-                          Verificar pago recibido
-                        </button>
-                      )}
+                        {esPropietario && mov.estado === "pagado_inquilino" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              verificarMovimientoPropietario(mov.id)
+                            }
+                            className="btn-press px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
+                          >
+                            Verificar pago recibido
+                          </button>
+                        )}
+                      </div>
                     </div>
+
+                    {/* Aviso legal claro cuando la mensualidad está vencida */}
+                    {vencido && (
+                      <div className="p-3 rounded-xl bg-red-100/80 border border-red-300 text-xs text-red-950 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed">
+                          <strong>Plazo de pago vencido (Art. 17 y 27.2.a LAU):</strong>{" "}
+                          Ha finalizado el plazo ordinario de abono de esta
+                          mensualidad ({diaPagoTexto}).{" "}
+                          {esPropietario
+                            ? "Si ya recibiste la transferencia, pulsa «Marcar pagado (propietario)» para cerrar el aviso."
+                            : "Si ya realizaste la transferencia, pulsa «Marcar como pagado» para notificar a tu propietario y evitar incidencias contractuales."}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -432,27 +457,85 @@ export default function PagosPage() {
           </>
         )}
 
-        {/* Pestaña 3: Subir recibo o leer factura con IA */}
+        {/* Pestaña 3: Subir recibo (PDF o Foto cámara/galería) o añadir manual */}
         {tab === "nuevo" && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-enter">
             <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
               <div className="flex items-center gap-2 text-secondary text-xs font-bold uppercase tracking-wider">
                 <Sparkles className="w-4 h-4" />
-                Lector Automático de Facturas IA
+                Lector Automático de Recibos IA (PDF o Foto)
               </div>
-              <textarea
-                rows={4}
-                value={textoFactura}
-                onChange={(e) => setTextoFactura(e.target.value)}
-                className="w-full p-3.5 rounded-xl bg-surface-container-low text-xs text-primary border border-outline-variant/40"
-              />
+
+              <p className="text-xs text-on-surface-variant leading-relaxed">
+                Sube una factura en <strong>PDF</strong>, elige una foto de tu{" "}
+                <strong>galería</strong> o haz una foto directa con la{" "}
+                <strong>cámara</strong>. La IA extraerá el importe, proveedor y
+                fecha automáticamente.
+              </p>
+
+              {/* Dos opciones claras: Subir PDF/Galería + Hacer foto con cámara */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label className="btn-press py-3 px-3.5 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+                  <FileUp className="w-4 h-4 text-secondary-fixed" />
+                  Subir PDF o galería
+                  <input
+                    type="file"
+                    accept="application/pdf,image/*"
+                    onChange={handleSeleccionArchivo}
+                    className="hidden"
+                  />
+                </label>
+
+                <label className="btn-press py-3 px-3.5 rounded-xl bg-secondary text-on-secondary text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+                  <Camera className="w-4 h-4" />
+                  Hacer foto con cámara
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleSeleccionArchivo}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {archivoFactura && (
+                <div className="px-3 py-2 rounded-xl bg-surface-container-low text-xs text-primary flex items-center justify-between gap-2">
+                  <span className="truncate font-medium">
+                    Archivo: {archivoFactura.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setArchivoFactura(null)}
+                    className="text-outline underline shrink-0"
+                  >
+                    Quitar
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-outline">
+                  O pega el texto de la factura (opcional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={textoFactura}
+                  onChange={(e) => setTextoFactura(e.target.value)}
+                  placeholder="Ej. Iberdrola · Factura luz Diciembre 2026 · Total: 58,90 EUR"
+                  className="w-full p-3 rounded-xl bg-surface-container-low text-xs text-primary border border-outline-variant/40"
+                />
+              </div>
+
               <button
                 type="button"
-                onClick={analizarFacturaConIA}
+                onClick={() => analizarFacturaConIA()}
                 disabled={analizandoIa}
-                className="btn-press w-full py-3 rounded-xl bg-primary text-on-primary text-xs font-semibold disabled:opacity-60"
+                className="btn-press w-full py-3 rounded-xl bg-surface-container text-primary hover:bg-surface-container-high text-xs font-bold disabled:opacity-60"
               >
-                {analizandoIa ? "Leyendo con Gemini Flash..." : "Leer factura con IA"}
+                {analizandoIa
+                  ? "Analizando recibo con IA..."
+                  : "Analizar recibo ahora"}
               </button>
 
               {errorIa && (
@@ -463,9 +546,27 @@ export default function PagosPage() {
 
               {resultadoIa && (
                 <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2 text-xs">
-                  <div className="flex justify-between font-bold text-emerald-950">
+                  <div className="flex justify-between font-bold text-emerald-950 gap-2">
                     <span>{resultadoIa.concepto}</span>
-                    <span>{Number(resultadoIa.importe_total_eur).toFixed(2)} €</span>
+                    <span className="whitespace-nowrap">
+                      {Number(resultadoIa.importe_total_eur).toFixed(2)} €
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-emerald-900">
+                    {resultadoIa.proveedor && (
+                      <span>
+                        <strong>Proveedor:</strong> {resultadoIa.proveedor}
+                      </span>
+                    )}
+                    {resultadoIa.fecha && (
+                      <span>
+                        <strong>Fecha:</strong> {resultadoIa.fecha}
+                      </span>
+                    )}
+                    <span>
+                      <strong>Periodo:</strong>{" "}
+                      {resultadoIa.periodo_mes || periodo}
+                    </span>
                   </div>
                   {resultadoIa.recomendacion_ahorro && (
                     <p className="text-emerald-900">
@@ -476,23 +577,29 @@ export default function PagosPage() {
                     type="button"
                     onClick={() => {
                       const tipoValido = (
-                        ["luz", "agua", "gas", "internet"].includes(resultadoIa.tipo)
+                        ["renta", "luz", "agua", "gas", "internet"].includes(
+                          resultadoIa.tipo
+                        )
                           ? resultadoIa.tipo
                           : "luz"
                       ) as MovimientoDemo["tipo"];
                       crearMovimiento({
                         tipo: tipoValido,
                         concepto: resultadoIa.concepto,
-                        periodoMes: resultadoIa.periodo_mes || "Noviembre 2026",
+                        periodoMes: resultadoIa.periodo_mes || periodo,
                         importeEur: Number(resultadoIa.importe_total_eur) || 0,
-                        fechaVencimiento: `${diaPagoTexto} (${resultadoIa.periodo_mes || periodo})`,
+                        fechaVencimiento: `${diaPagoTexto} (${
+                          resultadoIa.periodo_mes || periodo
+                        })`,
                       });
                       setResultadoIa(null);
-                      setTab("suministros");
+                      setArchivoFactura(null);
+                      setTextoFactura("");
+                      setTab(tipoValido === "renta" ? "rentas" : "suministros");
                     }}
                     className="btn-press w-full py-2.5 rounded-xl bg-secondary text-on-secondary font-semibold"
                   >
-                    Guardar en Suministros
+                    Guardar recibo en la vivienda
                   </button>
                 </div>
               )}
@@ -535,7 +642,7 @@ export default function PagosPage() {
                 required
                 value={concepto}
                 onChange={(e) => setConcepto(e.target.value)}
-                placeholder="Concepto (ej. Factura agua noviembre)"
+                placeholder="Concepto (ej. Factura agua diciembre)"
                 className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-xs text-primary"
               />
               <input

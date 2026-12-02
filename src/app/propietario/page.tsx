@@ -22,6 +22,7 @@ import {
   MessageCircle,
   Plus,
   Share2,
+  Sparkles,
   Trash2,
   TrendingUp,
   UserPlus,
@@ -36,8 +37,11 @@ import {
   isAndroidTwa,
   useApp,
 } from "@/components/AppContext";
-import CuentaAjustesCard from "@/components/CuentaAjustesCard";
 import { calcularActualizacionRenta } from "@/lib/calculadora-renta-2026";
+import {
+  AVISO_IMPAGO_ESTANDAR_LAU,
+  calcularCicloPagoMensual,
+} from "@/lib/impago-legal";
 import {
   evaluarActualizacionRentaLegal,
   evaluarAvisosLegalesContrato,
@@ -87,6 +91,8 @@ export default function PropietarioPage() {
     crearNuevaVivienda,
     vincularCopropietarioPorCodigo,
     invitarParticipanteEmail,
+    toggleAveriasVivienda,
+    guardarConfigAvisoImpago,
     mostrarToast,
   } = useApp();
 
@@ -162,6 +168,15 @@ export default function PropietarioPage() {
   const [codigoUnirseProp, setCodigoUnirseProp] = useState("");
   const [msgUnirseProp, setMsgUnirseProp] = useState<string | null>(null);
 
+  // Punto 6 & 7: Aviso impago IA (PRO) y toggle averías por piso (PRO)
+  const [emailsImpagoActivo, setEmailsImpagoActivo] = useState(true);
+  const [plantillaImpago, setPlantillaImpago] = useState(
+    AVISO_IMPAGO_ESTANDAR_LAU
+  );
+  const [guardandoImpago, setGuardandoImpago] = useState(false);
+  const [generandoIaImpago, setGenerandoIaImpago] = useState(false);
+  const [cambiandoAverias, setCambiandoAverias] = useState(false);
+
   useEffect(() => {
     const hoy = new Date().toISOString().slice(0, 10);
     setFechaInicio(hoy);
@@ -177,6 +192,10 @@ export default function PropietarioPage() {
       viviendaActiva.rangoPagoFin ? String(viviendaActiva.rangoPagoFin) : ""
     );
     setImporteDevolver(String(viviendaActiva.fianzaEur));
+    setEmailsImpagoActivo(viviendaActiva.emailsImpagoIaActivos !== false);
+    setPlantillaImpago(
+      viviendaActiva.plantillaAvisoImpago || AVISO_IMPAGO_ESTANDAR_LAU
+    );
     setUltimoPdfRenta(null);
     setUltimoPdfCierre(null);
   }, [viviendaActiva]);
@@ -448,6 +467,61 @@ export default function PropietarioPage() {
     if (res.ok) setCodigoUnirseProp("");
   };
 
+  const handleToggleAverias = async () => {
+    if (!viviendaActiva) return;
+    setCambiandoAverias(true);
+    const nuevoEstado = viviendaActiva.averiasHabilitadas === false;
+    const res = await toggleAveriasVivienda(viviendaActiva.id, nuevoEstado);
+    setCambiandoAverias(false);
+    setMsgContrato(res.mensaje);
+  };
+
+  const handleGuardarAvisoImpago = async () => {
+    if (!viviendaActiva) return;
+    setGuardandoImpago(true);
+    const res = await guardarConfigAvisoImpago(viviendaActiva.id, {
+      emailsImpagoIaActivos: emailsImpagoActivo,
+      plantillaAvisoImpago: plantillaImpago,
+    });
+    setGuardandoImpago(false);
+    setMsgContrato(res.mensaje);
+  };
+
+  const handleRegenerarAvisoIa = async () => {
+    if (!viviendaActiva) return;
+    setGenerandoIaImpago(true);
+    try {
+      const ciclo = calcularCicloPagoMensual({
+        diaPagoMes: viviendaActiva.diaPagoMes,
+        rangoPagoFin: viviendaActiva.rangoPagoFin,
+      });
+      const res = await fetch("/api/ia/aviso-impago", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inquilinoNombre: viviendaActiva.inquilinoNombre,
+          propietarioNombre: usuario?.nombre || viviendaActiva.propietarioNombre,
+          viviendaDireccion: viviendaActiva.direccion,
+          periodoMes: ciclo.periodoMesLabel,
+          importeEur: viviendaActiva.rentaBaseEur,
+          fechaLimitePago: ciclo.fechaLimitePago,
+          tono: "cordial",
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.texto) {
+        setPlantillaImpago(String(data.texto));
+        mostrarToast(
+          data.fuente === "gemini"
+            ? "Aviso educado redactado con IA. Revísalo y pulsa Guardar."
+            : "Cargado aviso legal estándar LAU."
+        );
+      }
+    } finally {
+      setGenerandoIaImpago(false);
+    }
+  };
+
   return (
     <AppShell>
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12 space-y-6 animate-enter">
@@ -630,6 +704,26 @@ export default function PropietarioPage() {
                     )}{" "}
                     · Inicio {viviendaActiva.fechaInicio}
                   </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                  {viviendaActiva.estadoInicialValidadoInquilino ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[11px] font-bold">
+                      <CheckCircle2 className="w-3 h-3" />
+                      Estado inicial: Validado
+                      {viviendaActiva.estadoInicialValidadoFecha
+                        ? ` (${viviendaActiva.estadoInicialValidadoFecha})`
+                        : ""}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container text-outline text-[11px] font-semibold">
+                      Estado inicial: Pendiente de validar por inquilino
+                    </span>
+                  )}
+                  {viviendaActiva.averiasHabilitadas === false && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold">
+                      Averías ocultas al inquilino (PRO)
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -1340,6 +1434,161 @@ export default function PropietarioPage() {
                   Eliminar vivienda «{viviendaActiva.alias}»
                 </button>
               </div>
+
+              {/* 5. Punto 6: Interruptor PRO para activar/desactivar expedientes y averías */}
+              <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 flex flex-col justify-between gap-4">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+                      <Wrench className="w-4 h-4 text-secondary" />
+                      Expedientes y averías para el inquilino
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
+                      PRO
+                    </span>
+                  </div>
+                  <p className="text-xs text-on-surface-variant leading-relaxed">
+                    Si prefieres gestionar las averías por teléfono o WhatsApp,
+                    puedes ocultar por completo la sección de{" "}
+                    <strong className="text-primary">Averías y Expedientes</strong>{" "}
+                    al inquilino de «{viviendaActiva.alias}». No verá ningún
+                    botón ni acceso a esa función.
+                  </p>
+                </div>
+
+                {usuario?.esPro ? (
+                  <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-surface-container-low">
+                    <span className="text-xs font-semibold text-primary">
+                      {viviendaActiva.averiasHabilitadas !== false
+                        ? "Activado (el inquilino ve Averías)"
+                        : "Desactivado (oculto al inquilino)"}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={cambiandoAverias}
+                      onClick={handleToggleAverias}
+                      className={`btn-press px-4 py-2 rounded-xl text-xs font-bold ${
+                        viviendaActiva.averiasHabilitadas !== false
+                          ? "bg-primary text-on-primary"
+                          : "bg-amber-200 text-amber-950"
+                      }`}
+                    >
+                      {cambiandoAverias
+                        ? "Guardando..."
+                        : viviendaActiva.averiasHabilitadas !== false
+                        ? "Desactivar"
+                        : "Volver a activar"}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
+                    <span>
+                      Disponible con <strong>Plan PRO</strong>.
+                    </span>
+                    {!enAppAndroid && (
+                      <Link
+                        href="/planes"
+                        className="font-bold text-primary underline shrink-0"
+                      >
+                        Ver PRO
+                      </Link>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 6. Punto 7: Aviso automático por impago (IA + Email) — PRO */}
+              <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+                    <Mail className="w-4 h-4 text-secondary" />
+                    Aviso automático por impago (IA + Email)
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
+                    PRO
+                  </span>
+                </div>
+
+                <p className="text-xs text-on-surface-variant leading-relaxed">
+                  El día 1 se genera el recibo pendiente y, si pasa la fecha
+                  límite de pago sin abono (por defecto día 5 o tu día final
+                  configurado), se marca en <strong>rojo</strong> y se envía
+                  automáticamente este aviso legal educado por email al
+                  inquilino.
+                </p>
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-primary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={emailsImpagoActivo}
+                    disabled={!usuario?.esPro}
+                    onChange={(e) => setEmailsImpagoActivo(e.target.checked)}
+                  />
+                  Enviar aviso automático por email al vencer el plazo de pago
+                </label>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-outline">
+                      Texto del aviso legal (puedes editarlo libremente)
+                    </label>
+                    <button
+                      type="button"
+                      disabled={generandoIaImpago}
+                      onClick={handleRegenerarAvisoIa}
+                      className="text-[11px] font-bold text-secondary hover:text-primary inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {generandoIaImpago
+                        ? "Redactando..."
+                        : "Redactar versión educada con IA"}
+                    </button>
+                  </div>
+                  <textarea
+                    rows={6}
+                    value={plantillaImpago}
+                    onChange={(e) => setPlantillaImpago(e.target.value)}
+                    disabled={!usuario?.esPro}
+                    className="w-full p-3 rounded-xl bg-surface-container-low text-xs text-primary border border-outline-variant/40 leading-relaxed disabled:opacity-70"
+                  />
+                  <p className="text-[11px] text-outline">
+                    Variables automáticas admitidas:{" "}
+                    <code>{"{{inquilino}}"}</code>,{" "}
+                    <code>{"{{vivienda}}"}</code>, <code>{"{{mes}}"}</code>,{" "}
+                    <code>{"{{importe}}"}</code>,{" "}
+                    <code>{"{{fechaLimite}}"}</code>,{" "}
+                    <code>{"{{propietario}}"}</code>.
+                  </p>
+                </div>
+
+                {usuario?.esPro ? (
+                  <button
+                    type="button"
+                    disabled={guardandoImpago}
+                    onClick={handleGuardarAvisoImpago}
+                    className="btn-press w-full py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold disabled:opacity-50"
+                  >
+                    {guardandoImpago
+                      ? "Guardando..."
+                      : "Guardar configuración y texto del aviso"}
+                  </button>
+                ) : (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
+                    <span>
+                      Activa el <strong>Plan PRO</strong> para enviar avisos
+                      automáticos por email y personalizar el texto.
+                    </span>
+                    {!enAppAndroid && (
+                      <Link
+                        href="/planes"
+                        className="font-bold text-primary underline shrink-0"
+                      >
+                        Ver PRO
+                      </Link>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1593,9 +1842,6 @@ export default function PropietarioPage() {
             </div>
           )
         )}
-
-        {/* Ajustes de cuenta: push, email y baja con doble confirmación */}
-        <CuentaAjustesCard />
       </div>
 
       {/* MODAL 1: CONFIRMACIÓN DE ACTUALIZACIÓN ANUAL LEGAL */}

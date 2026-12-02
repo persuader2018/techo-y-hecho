@@ -1,18 +1,25 @@
 /**
- * Cliente de servidor para Google Gemini Flash.
+ * Cliente de servidor para Google Gemini Flash (texto + multimodal PDF/imagen).
  * Lee exclusivamente GEMINI_API_KEY de variables de entorno del servidor (nunca se expone al navegador).
  */
+
+export interface GeminiInlineAttachment {
+  mimeType: string;
+  data: string; // base64 sin prefijo data:...
+}
 
 interface GeminiOptions {
   prompt: string;
   expectJson?: boolean;
   temperature?: number;
+  attachments?: GeminiInlineAttachment[];
 }
 
 export async function callGeminiFlash({
   prompt,
   expectJson = true,
   temperature = 0.25,
+  attachments = [],
 }: GeminiOptions): Promise<{ text: string; modelUsed: string }> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -25,6 +32,21 @@ export async function callGeminiFlash({
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL || "gemini-2.5-flash";
   const modelsToTry = [primaryModel, fallbackModel];
 
+  const parts: Array<
+    { text: string } | { inline_data: { mime_type: string; data: string } }
+  > = [{ text: prompt }];
+
+  for (const att of attachments) {
+    if (att.mimeType && att.data) {
+      parts.push({
+        inline_data: {
+          mime_type: att.mimeType,
+          data: att.data,
+        },
+      });
+    }
+  }
+
   let lastError = "No se pudo conectar con Google Gemini.";
 
   for (const model of modelsToTry) {
@@ -35,7 +57,7 @@ export async function callGeminiFlash({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
+          contents: [{ parts }],
           generationConfig: {
             temperature,
             ...(expectJson ? { responseMimeType: "application/json" } : {}),

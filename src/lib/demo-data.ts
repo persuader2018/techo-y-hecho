@@ -9,6 +9,9 @@ export interface MovimientoDemo {
   estado: "pendiente" | "pagado_inquilino" | "verificado_propietario";
   fechaVencimiento: string;
   fechaPago?: string;
+  mesReferencia?: string;
+  fechaLimitePago?: string;
+  avisoVencidoEnviadoEn?: string;
 }
 
 export type EstadoIncidencia =
@@ -113,6 +116,9 @@ export interface ViviendaContratoDemo {
   rentaBaseEur: number;
   diaPagoMes?: number;
   rangoPagoFin?: number;
+  averiasHabilitadas?: boolean;
+  emailsImpagoIaActivos?: boolean;
+  plantillaAvisoImpago?: string;
   fianzaEur: number;
   organismoFianza: string;
   numeroDepositoFianza: string;

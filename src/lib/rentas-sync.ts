@@ -1,0 +1,394 @@
+import * as webpush from "web-push";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  AVISO_IMPAGO_ESTANDAR_LAU,
+  calcularCicloPagoMensual,
+  renderizarAvisoImpago,
+} from "@/lib/impago-legal";
+
+interface ContratoSyncRow {
+  id: string;
+  vivienda_id: string;
+  propietario_id: string;
+  inquilino_id: string | null;
+  email_inquilino_invitado: string | null;
+  renta_mensual_eur: number;
+  dia_pago_mes: number | null;
+  rango_pago_fin: number | null;
+  plantilla_aviso_impago: string | null;
+  emails_impago_ia_activos: boolean | null;
+  estado: string;
+  viviendas?: { alias?: string; direccion?: string } | { alias?: string; direccion?: string }[] | null;
+}
+
+export interface RentasSyncResult {
+  mesReferencia: string;
+  contratosRevisados: number;
+  recibosCreados: number;
+  avisosVencidosGenerados: number;
+  emailsImpagoEnviados: number;
+  vencidosIds: string[];
+}
+
+async function enviarPushSiConfigurado(
+  admin: SupabaseClient,
+  userIds: string[],
+  payload: { title: string; body: string; url: string; tipo: string }
+): Promise<void> {
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+  const privateKey = process.env.VAPID_PRIVATE_KEY;
+  if (!publicKey || !privateKey || userIds.length === 0) return;
+
+  const subject =
+    process.env.VAPID_SUBJECT || "mailto:josejavier.fernandezroman@gmail.com";
+
+  const { data: subs } = await admin
+    .from("push_subscriptions")
+    .select("id, endpoint, p256dh, auth")
+    .in("usuario_id", userIds);
+
+  if (!subs || subs.length === 0) return;
+
+  webpush.setVapidDetails(subject, publicKey, privateKey);
+  const expiredIds: string[] = [];
+
+  await Promise.all(
+    subs.map(async (sub) => {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
+          },
+          JSON.stringify(payload)
+        );
+      } catch (err: unknown) {
+        const statusCode =
+          typeof err === "object" && err !== null && "statusCode" in err
+            ? Number((err as { statusCode?: number }).statusCode)
+            : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          expiredIds.push(sub.id);
+        }
+      }
+    })
+  );
+
+  if (expiredIds.length > 0) {
+    await admin.from("push_subscriptions").delete().in("id", expiredIds);
+  }
+}
+
+async function enviarEmailImpagoResend(params: {
+  to: string[];
+  subject: string;
+  text: string;
+}): Promise<boolean> {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey || params.to.length === 0) return false;
+
+  const from =
+    process.env.EMAIL_FROM || "Techo y Hecho <onboarding@resend.dev>";
+
+  const html = `<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1f2937; line-height: 1.6;">
+    <h2 style="color: #103b31; margin-bottom: 12px;">Techo y Hecho — Recordatorio de renta</h2>
+    <p>${params.text.replace(/\n/g, "<br />")}</p>
+    <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
+    <p style="font-size: 12px; color: #6b7280;">Aviso automático generado desde Techo y Hecho conforme a la configuración del arrendador.</p>
+  </div>`;
+
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from,
+        to: params.to,
+        reply_to: "josejavier.fernandezroman@gmail.com",
+        subject: params.subject,
+        text: params.text,
+        html,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sincroniza la mensualidad del mes actual y los avisos de vencimiento/impago.
+ * - Si se pasa `userId`, solo procesa contratos activos donde participe ese usuario.
+ * - Si no se pasa `userId` (cron diario), procesa todos los contratos activos.
+ */
+export async function sincronizarRentasMensuales(
+  admin: SupabaseClient,
+  options?: { userId?: string; fechaReferencia?: Date }
+): Promise<RentasSyncResult> {
+  const ahora = options?.fechaReferencia ?? new Date();
+  const ahoraIso = ahora.toISOString();
+  const cicloBase = calcularCicloPagoMensual({ fechaReferencia: ahora });
+
+  let contratos: ContratoSyncRow[] = [];
+
+  if (options?.userId) {
+    const userId = options.userId;
+    const [{ data: propViviendas }, { data: inqContratos }] = await Promise.all([
+      admin
+        .from("vivienda_propietarios")
+        .select("vivienda_id")
+        .eq("usuario_id", userId),
+      admin
+        .from("contrato_inquilinos")
+        .select("contrato_id")
+        .eq("usuario_id", userId),
+    ]);
+
+    const viviendaIds = (propViviendas || []).map((r) => String(r.vivienda_id));
+    const contratoIds = (inqContratos || []).map((r) => String(r.contrato_id));
+
+    const filtros: string[] = [
+      `propietario_id.eq.${userId}`,
+      `inquilino_id.eq.${userId}`,
+    ];
+    if (viviendaIds.length > 0) {
+      filtros.push(`vivienda_id.in.(${viviendaIds.join(",")})`);
+    }
+    if (contratoIds.length > 0) {
+      filtros.push(`id.in.(${contratoIds.join(",")})`);
+    }
+
+    const { data } = await admin
+      .from("contratos")
+      .select(
+        "id, vivienda_id, propietario_id, inquilino_id, email_inquilino_invitado, renta_mensual_eur, dia_pago_mes, rango_pago_fin, plantilla_aviso_impago, emails_impago_ia_activos, estado, viviendas(alias, direccion)"
+      )
+      .eq("estado", "activo")
+      .or(filtros.join(","));
+
+    contratos = (data || []) as ContratoSyncRow[];
+  } else {
+    const { data } = await admin
+      .from("contratos")
+      .select(
+        "id, vivienda_id, propietario_id, inquilino_id, email_inquilino_invitado, renta_mensual_eur, dia_pago_mes, rango_pago_fin, plantilla_aviso_impago, emails_impago_ia_activos, estado, viviendas(alias, direccion)"
+      )
+      .eq("estado", "activo");
+
+    contratos = (data || []) as ContratoSyncRow[];
+  }
+
+  let recibosCreados = 0;
+  let avisosVencidosGenerados = 0;
+  let emailsImpagoEnviados = 0;
+  const vencidosIds: string[] = [];
+
+  for (const contrato of contratos) {
+    const ciclo = calcularCicloPagoMensual({
+      diaPagoMes: contrato.dia_pago_mes,
+      rangoPagoFin: contrato.rango_pago_fin,
+      fechaReferencia: ahora,
+    });
+
+    const vivObj = Array.isArray(contrato.viviendas)
+      ? contrato.viviendas[0]
+      : contrato.viviendas;
+    const direccionVivienda = vivObj?.direccion || vivObj?.alias || "tu vivienda";
+
+    // Obtener inquilinos vinculados
+    const { data: inqRows } = await admin
+      .from("contrato_inquilinos")
+      .select("usuario_id, email_notificaciones, recibir_emails")
+      .eq("contrato_id", contrato.id);
+
+    const inquilinoIds = Array.from(
+      new Set(
+        [
+          ...(inqRows || []).map((r) => String(r.usuario_id)),
+          ...(contrato.inquilino_id ? [String(contrato.inquilino_id)] : []),
+        ].filter(Boolean)
+      )
+    );
+
+    // Buscar movimiento de renta del mes actual
+    const { data: existente } = await admin
+      .from("movimientos")
+      .select("id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur")
+      .eq("contrato_id", contrato.id)
+      .eq("tipo", "renta")
+      .eq("mes_referencia", ciclo.mesReferencia)
+      .maybeSingle();
+
+    let movActual = existente;
+
+    // 1. Generar recibo mensual pendiente el día 1 (o día inicio configurado)
+    if (!movActual && ciclo.debeGenerarseHoy) {
+      const { data: insertado, error: insertError } = await admin
+        .from("movimientos")
+        .insert({
+          contrato_id: contrato.id,
+          tipo: "renta",
+          concepto: `Mensualidad de renta — ${ciclo.periodoMesLabel}`,
+          periodo_mes: `${ciclo.mesReferencia}-01`,
+          mes_referencia: ciclo.mesReferencia,
+          fecha_limite_pago: ciclo.fechaLimitePago,
+          importe_total_eur: Number(contrato.renta_mensual_eur || 0),
+          porcentaje_inquilino: 100,
+          pagado_por_inquilino: false,
+          estado_pago: "pendiente",
+          aviso_mensual_enviado_en: ahoraIso,
+        })
+        .select("id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur")
+        .maybeSingle();
+
+      if (!insertError && insertado) {
+        movActual = insertado;
+        recibosCreados += 1;
+
+        if (inquilinoIds.length > 0) {
+          const notifRows = inquilinoIds.map((uid) => ({
+            usuario_id: uid,
+            vivienda_id: contrato.vivienda_id,
+            tipo: "recibo",
+            titulo: `Nueva mensualidad disponible (${ciclo.periodoMesLabel})`,
+            mensaje: `Ya tienes disponible el recibo de ${Number(
+              contrato.renta_mensual_eur || 0
+            ).toFixed(2)} € de ${direccionVivienda}. Plazo de pago hasta el día ${
+              ciclo.diaLimitePago
+            }.`,
+            enlace: "/pagos",
+          }));
+
+          await admin.from("notificaciones").insert(notifRows);
+          await enviarPushSiConfigurado(admin, inquilinoIds, {
+            title: `Mensualidad ${ciclo.periodoMesLabel}`,
+            body: `Recibo pendiente (${Number(contrato.renta_mensual_eur || 0).toFixed(
+              2
+            )} €). Plazo hasta el día ${ciclo.diaLimitePago}.`,
+            url: "/pagos",
+            tipo: "recibo",
+          });
+        }
+      }
+    }
+
+    // 2. Comprobar vencimiento (estado rojo + aviso legal + email PRO)
+    if (movActual && movActual.estado_pago === "pendiente" && ciclo.estaVencidoHoy) {
+      vencidosIds.push(String(movActual.id));
+
+      if (!movActual.aviso_vencido_enviado_en) {
+        avisosVencidosGenerados += 1;
+
+        // Notificación interna en la app para inquilino(s) y propietario
+        const notifVencidoRows = [
+          ...inquilinoIds.map((uid) => ({
+            usuario_id: uid,
+            vivienda_id: contrato.vivienda_id,
+            tipo: "aviso_legal",
+            titulo: `Renta vencida — ${ciclo.periodoMesLabel}`,
+            mensaje: `El plazo de pago de ${direccionVivienda} finalizó el ${ciclo.fechaLimitePago}. Por favor, regulariza el abono o márcalo como pagado en Mis Pagos.`,
+            enlace: "/pagos",
+          })),
+          {
+            usuario_id: contrato.propietario_id,
+            vivienda_id: contrato.vivienda_id,
+            tipo: "aviso_legal",
+            titulo: `Mensualidad vencida en ${direccionVivienda}`,
+            mensaje: `La renta de ${ciclo.periodoMesLabel} sigue pendiente tras el ${ciclo.fechaLimitePago}.`,
+            enlace: "/pagos",
+          },
+        ];
+
+        await admin.from("notificaciones").insert(notifVencidoRows);
+        await enviarPushSiConfigurado(admin, inquilinoIds, {
+          title: `Aviso de renta vencida (${ciclo.periodoMesLabel})`,
+          body: `Plazo finalizado el ${ciclo.fechaLimitePago}. Accede a Mis Pagos para confirmarlo.`,
+          url: "/pagos",
+          tipo: "aviso_legal",
+        });
+
+        // Si el propietario es PRO y tiene activo emails_impago_ia_activos, enviar email vía Resend
+        const { data: propPerfil } = await admin
+          .from("perfiles")
+          .select("es_pro, nombre_completo")
+          .eq("id", contrato.propietario_id)
+          .maybeSingle();
+
+        const esPro = Boolean(propPerfil?.es_pro);
+        const emailsActivos = contrato.emails_impago_ia_activos !== false;
+
+        if (esPro && emailsActivos) {
+          const emailsDestino = Array.from(
+            new Set(
+              [
+                ...(inqRows || [])
+                  .filter((r) => r.recibir_emails !== false && r.email_notificaciones)
+                  .map((r) => String(r.email_notificaciones).trim()),
+                ...(contrato.email_inquilino_invitado
+                  ? [String(contrato.email_inquilino_invitado).trim()]
+                  : []),
+              ].filter(Boolean)
+            )
+          );
+
+          if (emailsDestino.length > 0) {
+            const cuerpoAviso = renderizarAvisoImpago(
+              contrato.plantilla_aviso_impago || AVISO_IMPAGO_ESTANDAR_LAU,
+              {
+                inquilinoNombre: "inquilino/a",
+                propietarioNombre: propPerfil?.nombre_completo || "La propiedad",
+                viviendaDireccion: direccionVivienda,
+                periodoMes: ciclo.periodoMesLabel,
+                importeEur: Number(
+                  movActual.importe_total_eur ?? contrato.renta_mensual_eur ?? 0
+                ),
+                fechaLimitePago: ciclo.fechaLimitePago,
+              }
+            );
+
+            const asunto = `Recordatorio de pago de alquiler — ${ciclo.periodoMesLabel}`;
+            const enviado = await enviarEmailImpagoResend({
+              to: emailsDestino,
+              subject: asunto,
+              text: cuerpoAviso,
+            });
+
+            if (enviado) {
+              emailsImpagoEnviados += 1;
+            }
+
+            // Registrar en comunicaciones oficiales del contrato
+            await admin.from("comunicaciones").insert({
+              contrato_id: contrato.id,
+              vivienda_id: contrato.vivienda_id,
+              tipo: "aviso_legal",
+              titulo: asunto,
+              cuerpo: cuerpoAviso,
+              enviado_por_email: enviado,
+              email_destino: emailsDestino.join(", "),
+              creado_por: contrato.propietario_id,
+            });
+          }
+        }
+
+        // Marcar aviso_vencido_enviado_en para no duplicar envíos
+        await admin
+          .from("movimientos")
+          .update({ aviso_vencido_enviado_en: ahoraIso })
+          .eq("id", movActual.id);
+      }
+    }
+  }
+
+  return {
+    mesReferencia: cicloBase.mesReferencia,
+    contratosRevisados: contratos.length,
+    recibosCreados,
+    avisosVencidosGenerados,
+    emailsImpagoEnviados,
+    vencidosIds,
+  };
+}

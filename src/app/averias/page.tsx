@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Camera,
@@ -21,6 +22,7 @@ import { subirImagenSeguro } from "@/lib/storage";
 type SubTab = "activas" | "nueva" | "historico";
 
 export default function AveriasPage() {
+  const router = useRouter();
   const {
     usuario,
     viviendaActiva,
@@ -29,6 +31,16 @@ export default function AveriasPage() {
     simularVencimiento15Dias,
     aplicarDescuentoIncidencia,
   } = useApp();
+
+  const averiasOcultas =
+    usuario?.rol === "inquilino" &&
+    viviendaActiva?.averiasHabilitadas === false;
+
+  useEffect(() => {
+    if (averiasOcultas) {
+      router.replace("/portal");
+    }
+  }, [averiasOcultas, router]);
 
   const [tab, setTab] = useState<SubTab>("activas");
   const [titulo, setTitulo] = useState("");
@@ -39,6 +51,10 @@ export default function AveriasPage() {
   const [analizando, setAnalizando] = useState(false);
   const [errorIa, setErrorIa] = useState<string | null>(null);
   const [facturas, setFacturas] = useState<Record<string, string>>({});
+
+  if (averiasOcultas) {
+    return null;
+  }
 
   if (usuario?.rol === "propietario") {
     return (

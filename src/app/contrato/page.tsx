@@ -331,26 +331,32 @@ export default function ContratoPage() {
                 {
                   tipo: "contrato" as const,
                   titulo: "Contrato de Alquiler",
-                  subtitulo:
-                    viviendaActiva.nombreContratoPdf || "Opcional · Sin adjuntar aún",
+                  adjuntado: Boolean(viviendaActiva.urlContratoPdf),
+                  subtitulo: viviendaActiva.urlContratoPdf
+                    ? viviendaActiva.nombreContratoPdf || "Contrato adjuntado"
+                    : "Opcional · Sin adjuntar aún",
                   url: viviendaActiva.urlContratoPdf,
                   icon: FileText,
                 },
                 {
                   tipo: "fianza" as const,
                   titulo: "Depósito de Fianza",
-                  subtitulo:
-                    viviendaActiva.nombreResguardoFianza ||
-                    `${viviendaActiva.fianzaEur} € · ${viviendaActiva.organismoFianza}`,
+                  adjuntado: Boolean(viviendaActiva.urlResguardoFianza),
+                  subtitulo: viviendaActiva.urlResguardoFianza
+                    ? viviendaActiva.nombreResguardoFianza ||
+                      "Resguardo de fianza adjuntado"
+                    : `${viviendaActiva.fianzaEur} € · ${viviendaActiva.organismoFianza}`,
                   url: viviendaActiva.urlResguardoFianza,
                   icon: ShieldCheck,
                 },
                 {
                   tipo: "certificado_energetico" as const,
                   titulo: "Certificado Energético",
-                  subtitulo:
-                    viviendaActiva.nombreCertificadoEnergetico ||
-                    "Etiqueta CEE · Opcional",
+                  adjuntado: Boolean(viviendaActiva.urlCertificadoEnergetico),
+                  subtitulo: viviendaActiva.urlCertificadoEnergetico
+                    ? viviendaActiva.nombreCertificadoEnergetico ||
+                      "Certificado energético adjuntado"
+                    : "Etiqueta CEE · Opcional",
                   url: viviendaActiva.urlCertificadoEnergetico,
                   icon: Leaf,
                 },
@@ -359,11 +365,25 @@ export default function ContratoPage() {
                 return (
                   <div
                     key={doc.tipo}
-                    className="bg-surface-container-lowest rounded-2xl p-5 border border-outline-variant/40 flex flex-col justify-between gap-4"
+                    className={`bg-surface-container-lowest rounded-2xl p-5 border flex flex-col justify-between gap-4 ${
+                      doc.adjuntado
+                        ? "border-emerald-200"
+                        : "border-outline-variant/40"
+                    }`}
                   >
                     <div className="space-y-2">
-                      <div className="w-10 h-10 rounded-xl bg-surface-container flex items-center justify-center text-secondary">
-                        <Icon className="w-5 h-5" />
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="w-10 h-10 rounded-xl bg-surface-container flex items-center justify-center text-secondary">
+                          <Icon className="w-5 h-5" />
+                        </div>
+                        {doc.adjuntado && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 text-[10px] font-bold uppercase">
+                            <CheckCircle2 className="w-3 h-3" />
+                            {doc.tipo === "contrato"
+                              ? "Contrato adjuntado"
+                              : "Adjuntado"}
+                          </span>
+                        )}
                       </div>
                       <h2 className="font-editorial text-xl text-primary">
                         {doc.titulo}
@@ -374,15 +394,16 @@ export default function ContratoPage() {
                     </div>
 
                     <div className="space-y-2">
-                      {/* Ver documento si existe */}
+                      {/* Ver/descargar documento si existe */}
                       {doc.url && (
                         <a
                           href={doc.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="btn-press w-full py-2 px-3 rounded-xl bg-surface-container-low hover:bg-surface-container text-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                          download
+                          className="btn-press w-full py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-950 border border-emerald-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                         >
-                          Ver documento
+                          Ver / descargar documento
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
                       )}
@@ -521,9 +542,12 @@ export default function ContratoPage() {
                 )}
 
                 {esPropietario && viviendaActiva.estadoInicialValidadoInquilino && (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold shrink-0">
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold shrink-0">
                     <CheckCircle2 className="w-4 h-4" />
                     Validado por el inquilino
+                    {viviendaActiva.estadoInicialValidadoFecha
+                      ? ` (${viviendaActiva.estadoInicialValidadoFecha})`
+                      : ""}
                   </span>
                 )}
               </div>
