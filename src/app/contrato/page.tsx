@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { useApp } from "@/components/AppContext";
+import FuentesOficialesBanner from "@/components/FuentesOficialesBanner";
 import { calcularActualizacionRenta } from "@/lib/calculadora-renta-2026";
 import { subirImagenSeguro } from "@/lib/storage";
 
@@ -711,6 +712,8 @@ export default function ContratoPage() {
             </div>
           </div>
         )}
+
+        <FuentesOficialesBanner variant="compact" />
       </div>
     </AppShell>
   );

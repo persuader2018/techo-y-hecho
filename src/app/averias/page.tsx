@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { calcularPlazo15Dias, useApp } from "@/components/AppContext";
+import FuentesOficialesBanner from "@/components/FuentesOficialesBanner";
 import { subirImagenSeguro } from "@/lib/storage";
 
 type SubTab = "activas" | "nueva" | "historico";
@@ -764,6 +765,8 @@ export default function AveriasPage() {
             )}
           </div>
         )}
+
+        <FuentesOficialesBanner variant="compact" />
       </div>
 
       {/* Lightbox modal ampliado para fotos */}

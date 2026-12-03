@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useApp } from "./AppContext";
 import CuentaNotificacionesMenu from "./CuentaNotificacionesMenu";
+import FuentesOficialesBanner from "./FuentesOficialesBanner";
 
 const NAV_INQUILINO = [
   { href: "/portal", label: "Mi Piso", mobileLabel: "Piso", icon: Home, pro: false },
@@ -304,6 +305,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 </Link>
               </li>
             </ul>
+          </div>
+
+          <div className="md:col-span-12 pt-4 border-t border-outline-variant/40">
+            <FuentesOficialesBanner variant="compact" />
           </div>
         </div>
       </footer>

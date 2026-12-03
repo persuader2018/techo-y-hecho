@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import AppShell from "@/components/AppShell";
+import FuentesOficialesBanner from "@/components/FuentesOficialesBanner";
 import {
   BellRing,
   Building2,
@@ -301,6 +302,12 @@ export default function AyudaPage() {
               Plan PRO
             </a>
             <a
+              href="#fuentes-oficiales"
+              className="px-3 py-1.5 rounded-full bg-secondary-container/60 hover:bg-secondary-container text-xs font-semibold text-on-secondary-container border border-secondary/30 transition-colors"
+            >
+              Fuentes oficiales
+            </a>
+            <a
               href="#soporte"
               className="px-3 py-1.5 rounded-full bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-primary border border-outline-variant/50 transition-colors"
             >
@@ -474,6 +481,9 @@ export default function AyudaPage() {
             </div>
           </section>
         )}
+
+        {/* Fuentes oficiales y aviso de no afiliación gubernamental (Google Play) */}
+        <FuentesOficialesBanner variant="full" />
 
         {/* Enlaces de privacidad, baja y contacto de soporte */}
         <section

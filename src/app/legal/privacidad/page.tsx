@@ -1,4 +1,5 @@
 import AppShell from "@/components/AppShell";
+import FuentesOficialesBanner from "@/components/FuentesOficialesBanner";
 
 export default function PrivacidadPage() {
   return (
@@ -61,6 +62,11 @@ export default function PrivacidadPage() {
             </a>{" "}
             directamente desde la aplicación.
           </p>
+
+          <h2 className="font-editorial text-xl text-primary pt-2">
+            4. Fuentes de información oficial y no afiliación gubernamental
+          </h2>
+          <FuentesOficialesBanner variant="full" />
         </div>
       </article>
     </AppShell>
