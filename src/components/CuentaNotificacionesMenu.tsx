@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -84,9 +85,11 @@ export default function CuentaNotificacionesMenu({
     mostrarToast,
   } = useApp();
 
+  const [mounted, setMounted] = useState(false);
   const [abierto, setAbierto] = useState(false);
   const [notifsDb, setNotifsDb] = useState<NotificacionUnificada[]>([]);
   const [cargandoNotifs, setCargandoNotifs] = useState(false);
+  const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
   // Estado Web Push
   const [pushSoporte, setPushSoporte] = useState(true);
@@ -99,6 +102,10 @@ export default function CuentaNotificacionesMenu({
   const [confirmTexto, setConfirmTexto] = useState("");
   const [borrandoCuenta, setBorrandoCuenta] = useState(false);
   const [errorBaja, setErrorBaja] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const cargarNotificacionesDb = useCallback(async () => {
     if (!usuario || usuario.esDemo || !supabase || !usuario.id) {
@@ -155,16 +162,29 @@ export default function CuentaNotificacionesMenu({
     }
   }, []);
 
+  // Bloqueo de scroll del fondo y cierre con Escape cuando el drawer o modal está abierto
   useEffect(() => {
-    if (!abierto) return;
+    if (!abierto && modalBajaPaso === 0) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && modalBajaPaso === 0) {
-        setAbierto(false);
+      if (e.key === "Escape") {
+        if (modalBajaPaso > 0 && !borrandoCuenta) {
+          setModalBajaPaso(0);
+        } else if (modalBajaPaso === 0) {
+          setAbierto(false);
+        }
       }
     };
+
     document.addEventListener("keydown", handleKey);
-    return () => document.removeEventListener("keydown", handleKey);
-  }, [abierto, modalBajaPaso]);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [abierto, modalBajaPaso, borrandoCuenta]);
 
   if (!usuario) return null;
 
@@ -355,24 +375,474 @@ export default function CuentaNotificacionesMenu({
   };
 
   const handleSalir = async () => {
-    setAbierto(false);
-    await cerrarSesion();
-    router.push("/acceso");
+    if (cerrandoSesion) return;
+    setCerrandoSesion(true);
+    try {
+      await cerrarSesion();
+      try {
+        window.localStorage.removeItem("tyh_demo_rol");
+        window.localStorage.removeItem("tyh_demo_pro");
+        window.localStorage.removeItem("tyh_vivienda_activa");
+      } catch {
+        // noop
+      }
+    } catch {
+      // Aunque falle la llamada remota, forzamos la salida limpia
+    } finally {
+      setAbierto(false);
+      setModalBajaPaso(0);
+      setCerrandoSesion(false);
+      window.location.assign("/acceso");
+    }
   };
 
   const handleConfirmarBaja = async () => {
+    if (borrandoCuenta) return;
     setBorrandoCuenta(true);
     setErrorBaja(null);
-    const res = await eliminarCuenta();
-    setBorrandoCuenta(false);
-    if (!res.ok) {
-      setErrorBaja(res.error || "No se pudo eliminar la cuenta.");
-      return;
+    try {
+      const res = await eliminarCuenta();
+      if (!res.ok) {
+        setErrorBaja(
+          res.error ||
+            "No se pudo completar la baja en este momento. Inténtalo de nuevo o escríbenos a josejavier.fernandezroman@gmail.com."
+        );
+        setBorrandoCuenta(false);
+        return;
+      }
+      setModalBajaPaso(0);
+      setAbierto(false);
+      setBorrandoCuenta(false);
+      window.location.assign("/acceso");
+    } catch {
+      setErrorBaja(
+        "Error de conexión al eliminar la cuenta. Comprueba tu conexión e inténtalo de nuevo."
+      );
+      setBorrandoCuenta(false);
     }
-    setModalBajaPaso(0);
-    setAbierto(false);
-    router.push("/acceso");
   };
+
+  const drawerOverlay =
+    mounted && abierto
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[100] flex justify-end bg-primary/40 backdrop-blur-xs"
+            onClick={() => {
+              if (modalBajaPaso === 0) setAbierto(false);
+            }}
+          >
+            <aside
+              role="dialog"
+              aria-modal="true"
+              aria-label="Cuenta, ajustes y notificaciones"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md h-[100dvh] bg-surface-container-lowest border-l border-outline-variant/60 shadow-2xl flex flex-col animate-enter"
+            >
+              {/* Cabecera del panel */}
+              <div className="px-5 py-4 border-b border-outline-variant/40 bg-surface-container-low/70 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full bg-secondary-container text-on-secondary-container flex items-center justify-center shrink-0">
+                    <User className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-sm font-bold text-primary truncate">
+                        {usuario.nombre}
+                      </p>
+                      {usuario.esPro && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[9px] font-extrabold uppercase tracking-wider shrink-0">
+                          PRO
+                        </span>
+                      )}
+                      {usuario.esDemo && (
+                        <span className="px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant text-[9px] font-bold uppercase tracking-wider shrink-0">
+                          Demo
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-on-surface-variant truncate">
+                      {usuario.rol === "propietario" ? "Propietario" : "Inquilino"}{" "}
+                      · {usuario.email}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAbierto(false)}
+                  aria-label="Cerrar panel de cuenta"
+                  className="p-2 rounded-xl hover:bg-surface-container text-on-surface-variant hover:text-primary transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Contenido desplazable */}
+              <div className="flex-1 overflow-y-auto p-5 space-y-6">
+                {/* 1. Notificaciones in-app */}
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-secondary" />
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-primary">
+                        Notificaciones
+                      </h2>
+                      {noLeidas > 0 && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            hayVencidaNoLeida
+                              ? "bg-error text-white"
+                              : "bg-secondary-container text-on-secondary-container"
+                          }`}
+                        >
+                          {noLeidas} sin leer
+                        </span>
+                      )}
+                    </div>
+                    {noLeidas > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarcarTodasLeidas}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-secondary hover:text-primary"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Marcar leídas
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="rounded-2xl border border-outline-variant/50 overflow-hidden bg-surface-container-low/40 divide-y divide-outline-variant/30 max-h-60 overflow-y-auto">
+                    {cargandoNotifs ? (
+                      <p className="px-4 py-6 text-center text-xs text-on-surface-variant">
+                        Cargando avisos...
+                      </p>
+                    ) : notificaciones.length === 0 ? (
+                      <p className="px-4 py-6 text-center text-xs text-on-surface-variant">
+                        Todo al día. Aquí verás recibos, rentas vencidas y
+                        comunicados oficiales.
+                      </p>
+                    ) : (
+                      notificaciones.map((n) => {
+                        const esVencida = esNotificacionVencida(n);
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => handleMarcarLeida(n)}
+                            className={`w-full text-left px-4 py-3 hover:bg-surface-container-low transition-colors flex items-start gap-2.5 ${
+                              esVencida
+                                ? "bg-error-container/45"
+                                : !n.leida
+                                ? "bg-secondary-container/25"
+                                : ""
+                            }`}
+                          >
+                            <span
+                              className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                                esVencida
+                                  ? "bg-error"
+                                  : !n.leida
+                                  ? "bg-secondary"
+                                  : "bg-outline-variant"
+                              }`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <p
+                                  className={`text-xs font-semibold truncate ${
+                                    esVencida
+                                      ? "text-on-error-container"
+                                      : "text-primary"
+                                  }`}
+                                >
+                                  {n.titulo}
+                                </p>
+                                <span className="text-[10px] text-outline shrink-0">
+                                  {formatearFechaCorta(n.creadoEn)}
+                                </span>
+                              </div>
+                              <p
+                                className={`text-[11px] mt-0.5 line-clamp-2 leading-relaxed ${
+                                  esVencida
+                                    ? "text-on-error-container/90"
+                                    : "text-on-surface-variant"
+                                }`}
+                              >
+                                {n.mensaje}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </section>
+
+                {/* 2. Preferencias de avisos (Push + Email) */}
+                <section className="space-y-3">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Preferencias de avisos
+                  </h2>
+                  <div className="space-y-2.5">
+                    <div className="rounded-2xl border border-outline-variant/50 bg-surface-container-low/50 p-3.5 flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {pushActivo ? (
+                          <BellRing className="w-4 h-4 text-secondary shrink-0 mt-0.5" />
+                        ) : (
+                          <BellOff className="w-4 h-4 text-outline shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-primary">
+                            Notificaciones en el móvil
+                          </p>
+                          <p className="text-[11px] text-on-surface-variant leading-snug">
+                            Avisos al instante de recibos y comunicados.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={pushCargando}
+                        onClick={handleTogglePush}
+                        className={`btn-press shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                          pushActivo
+                            ? "bg-secondary text-on-secondary"
+                            : "bg-surface-container-lowest border border-outline-variant text-primary hover:bg-surface-container"
+                        }`}
+                      >
+                        {pushCargando
+                          ? "..."
+                          : pushActivo
+                          ? "Activas"
+                          : "Activar"}
+                      </button>
+                    </div>
+
+                    {pushMsg && (
+                      <p className="text-[11px] text-on-surface-variant bg-surface-container-low px-3 py-2 rounded-xl">
+                        {pushMsg}
+                      </p>
+                    )}
+
+                    <div className="rounded-2xl border border-outline-variant/50 bg-surface-container-low/50 p-3.5 flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Mail className="w-4 h-4 text-secondary shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-primary">
+                            Copias por email
+                          </p>
+                          <p className="text-[11px] text-on-surface-variant leading-snug">
+                            Recibir comunicados y PDFs en tu correo.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          actualizarPreferenciaEmail(!usuario.notificacionesEmail)
+                        }
+                        className={`btn-press shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                          usuario.notificacionesEmail
+                            ? "bg-secondary text-on-secondary"
+                            : "bg-surface-container-lowest border border-outline-variant text-primary hover:bg-surface-container"
+                        }`}
+                      >
+                        {usuario.notificacionesEmail ? "Activas" : "Inactivas"}
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                {/* 3. Accesos directos: Ayuda y Planes */}
+                <section className="space-y-2">
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Ayuda y Plan
+                  </h2>
+                  <div className="rounded-2xl border border-outline-variant/50 divide-y divide-outline-variant/30 overflow-hidden bg-surface-container-lowest">
+                    <Link
+                      href="/ayuda"
+                      onClick={() => setAbierto(false)}
+                      className="flex items-center justify-between px-4 py-3.5 hover:bg-surface-container-low/70 transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-primary">
+                        <HelpCircle className="w-4 h-4 text-secondary" />
+                        Centro de Ayuda y Guías
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-outline" />
+                    </Link>
+                    <Link
+                      href="/planes"
+                      onClick={() => setAbierto(false)}
+                      className="flex items-center justify-between px-4 py-3.5 hover:bg-surface-container-low/70 transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-primary">
+                        <Crown className="w-4 h-4 text-amber-700" />
+                        Planes Gratis vs. PRO
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-outline" />
+                    </Link>
+                  </div>
+                </section>
+
+                {/* 4. Sesión y Baja de cuenta */}
+                <section className="space-y-2.5 pt-2 pb-4 border-t border-outline-variant/40">
+                  <button
+                    type="button"
+                    disabled={cerrandoSesion}
+                    onClick={handleSalir}
+                    className="btn-press w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-surface-container-low hover:bg-surface-container text-primary text-xs font-bold border border-outline-variant/50 disabled:opacity-60"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    {cerrandoSesion ? "Cerrando sesión..." : "Cerrar sesión"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmTexto("");
+                      setErrorBaja(null);
+                      setModalBajaPaso(1);
+                    }}
+                    className="btn-press w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-error-container/40 hover:bg-error-container/70 text-on-error-container text-xs font-semibold"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Darse de baja / Eliminar mi cuenta
+                  </button>
+                </section>
+              </div>
+            </aside>
+          </div>,
+          document.body
+        )
+      : null;
+
+  const modalBajaOverlay =
+    mounted && modalBajaPaso > 0
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[110] flex items-start sm:items-center justify-center overflow-y-auto bg-primary/55 backdrop-blur-xs p-4"
+            onClick={() => {
+              if (!borrandoCuenta) setModalBajaPaso(0);
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Confirmación de eliminación de cuenta"
+              onClick={(e) => e.stopPropagation()}
+              className="my-auto w-full max-w-md rounded-3xl bg-surface-container-lowest border border-outline-variant/60 p-6 shadow-2xl space-y-4 animate-enter"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-error">
+                  <AlertTriangle className="w-5 h-5 shrink-0" />
+                  <h3 className="font-editorial text-xl text-primary">
+                    {modalBajaPaso === 1
+                      ? "¿Seguro que quieres darte de baja?"
+                      : "Confirmación final de baja"}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={borrandoCuenta}
+                  onClick={() => setModalBajaPaso(0)}
+                  aria-label="Cerrar confirmación"
+                  className="p-1.5 rounded-lg hover:bg-surface-container-low text-outline disabled:opacity-40"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {modalBajaPaso === 1 ? (
+                <>
+                  <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
+                    Al eliminar tu cuenta perderás el acceso a Techo y Hecho y
+                    se borrarán tus datos personales y suscripciones de avisos.
+                    Si tienes contratos históricos con otra parte, se mantendrán
+                    anonimizados para no perjudicar sus justificantes legales.
+                  </p>
+                  <p className="text-xs text-on-surface-variant">
+                    También puedes consultar más detalles en{" "}
+                    <Link
+                      href="/legal/eliminar-cuenta"
+                      onClick={() => {
+                        setModalBajaPaso(0);
+                        setAbierto(false);
+                      }}
+                      className="font-semibold text-secondary underline underline-offset-2"
+                    >
+                      Eliminación de cuenta
+                    </Link>
+                    .
+                  </p>
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setModalBajaPaso(0)}
+                      className="px-4 py-2.5 rounded-xl bg-surface-container-low text-xs font-semibold text-primary"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setModalBajaPaso(2)}
+                      className="btn-press px-4 py-2.5 rounded-xl bg-error text-white text-xs font-bold"
+                    >
+                      Sí, continuar
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
+                    Esta acción es irreversible. Escribe{" "}
+                    <strong className="text-primary">ELIMINAR</strong> para
+                    confirmar la baja definitiva de tu cuenta.
+                  </p>
+                  <input
+                    type="text"
+                    value={confirmTexto}
+                    onChange={(e) => setConfirmTexto(e.target.value)}
+                    placeholder="Escribe ELIMINAR"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    className="w-full px-3.5 py-3 rounded-xl bg-surface-container-low border border-outline-variant text-base sm:text-sm text-primary focus:outline-none focus:border-error"
+                  />
+                  {errorBaja && (
+                    <p className="text-xs text-error font-semibold bg-error-container/40 px-3 py-2 rounded-xl">
+                      {errorBaja}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setModalBajaPaso(1)}
+                      disabled={borrandoCuenta}
+                      className="px-4 py-2.5 rounded-xl bg-surface-container-low text-xs font-semibold text-primary disabled:opacity-50"
+                    >
+                      Volver
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        borrandoCuenta ||
+                        confirmTexto.trim().toUpperCase() !== "ELIMINAR"
+                      }
+                      onClick={handleConfirmarBaja}
+                      className="btn-press px-4 py-2.5 rounded-xl bg-error text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      {borrandoCuenta
+                        ? "Eliminando..."
+                        : "Eliminar cuenta definitivamente"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
     <>
@@ -407,396 +877,8 @@ export default function CuentaNotificacionesMenu({
         <Settings className="w-3.5 h-3.5 text-on-surface-variant" />
       </button>
 
-      {/* Panel lateral / Drawer completo de Cuenta y Notificaciones */}
-      {abierto && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-primary/35 backdrop-blur-xs"
-          onClick={() => {
-            if (modalBajaPaso === 0) setAbierto(false);
-          }}
-        >
-          <aside
-            role="dialog"
-            aria-label="Cuenta, ajustes y notificaciones"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md h-full bg-surface-container-lowest border-l border-outline-variant/60 shadow-2xl flex flex-col animate-enter"
-          >
-            {/* Cabecera del panel */}
-            <div className="px-5 py-4 border-b border-outline-variant/40 bg-surface-container-low/70 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-full bg-secondary-container text-on-secondary-container flex items-center justify-center shrink-0">
-                  <User className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <p className="text-sm font-bold text-primary truncate">
-                      {usuario.nombre}
-                    </p>
-                    {usuario.esPro && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[9px] font-extrabold uppercase tracking-wider shrink-0">
-                        PRO
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-on-surface-variant truncate">
-                    {usuario.rol === "propietario" ? "Propietario" : "Inquilino"} ·{" "}
-                    {usuario.email}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAbierto(false)}
-                aria-label="Cerrar panel de cuenta"
-                className="p-2 rounded-xl hover:bg-surface-container text-on-surface-variant hover:text-primary transition-colors"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Contenido desplazable */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-6">
-              {/* 1. Notificaciones in-app */}
-              <section className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-secondary" />
-                    <h2 className="text-xs font-bold uppercase tracking-wider text-primary">
-                      Notificaciones
-                    </h2>
-                    {noLeidas > 0 && (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          hayVencidaNoLeida
-                            ? "bg-error text-white"
-                            : "bg-secondary-container text-on-secondary-container"
-                        }`}
-                      >
-                        {noLeidas} sin leer
-                      </span>
-                    )}
-                  </div>
-                  {noLeidas > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleMarcarTodasLeidas}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-secondary hover:text-primary"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      Marcar leídas
-                    </button>
-                  )}
-                </div>
-
-                <div className="rounded-2xl border border-outline-variant/50 overflow-hidden bg-surface-container-low/40 divide-y divide-outline-variant/30 max-h-64 overflow-y-auto">
-                  {cargandoNotifs ? (
-                    <p className="px-4 py-6 text-center text-xs text-on-surface-variant">
-                      Cargando avisos...
-                    </p>
-                  ) : notificaciones.length === 0 ? (
-                    <p className="px-4 py-6 text-center text-xs text-on-surface-variant">
-                      Todo al día. Aquí verás recibos, rentas vencidas y
-                      comunicados oficiales.
-                    </p>
-                  ) : (
-                    notificaciones.map((n) => {
-                      const esVencida = esNotificacionVencida(n);
-                      return (
-                        <button
-                          key={n.id}
-                          type="button"
-                          onClick={() => handleMarcarLeida(n)}
-                          className={`w-full text-left px-4 py-3 hover:bg-surface-container-low transition-colors flex items-start gap-2.5 ${
-                            esVencida
-                              ? "bg-error-container/45"
-                              : !n.leida
-                              ? "bg-secondary-container/25"
-                              : ""
-                          }`}
-                        >
-                          <span
-                            className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
-                              esVencida
-                                ? "bg-error"
-                                : !n.leida
-                                ? "bg-secondary"
-                                : "bg-outline-variant"
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline justify-between gap-2">
-                              <p
-                                className={`text-xs font-semibold truncate ${
-                                  esVencida ? "text-on-error-container" : "text-primary"
-                                }`}
-                              >
-                                {n.titulo}
-                              </p>
-                              <span className="text-[10px] text-outline shrink-0">
-                                {formatearFechaCorta(n.creadoEn)}
-                              </span>
-                            </div>
-                            <p
-                              className={`text-[11px] mt-0.5 line-clamp-2 leading-relaxed ${
-                                esVencida
-                                  ? "text-on-error-container/90"
-                                  : "text-on-surface-variant"
-                              }`}
-                            >
-                              {n.mensaje}
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-
-              {/* 2. Preferencias de avisos (Push + Email) */}
-              <section className="space-y-3">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Preferencias de avisos
-                </h2>
-                <div className="space-y-2.5">
-                  {/* Notificaciones Push */}
-                  <div className="rounded-2xl border border-outline-variant/50 bg-surface-container-low/50 p-3.5 flex items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      {pushActivo ? (
-                        <BellRing className="w-4 h-4 text-secondary shrink-0 mt-0.5" />
-                      ) : (
-                        <BellOff className="w-4 h-4 text-outline shrink-0 mt-0.5" />
-                      )}
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-primary">
-                          Notificaciones en el móvil
-                        </p>
-                        <p className="text-[11px] text-on-surface-variant leading-snug">
-                          Avisos al instante de recibos y comunicados.
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={pushCargando}
-                      onClick={handleTogglePush}
-                      className={`btn-press shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-                        pushActivo
-                          ? "bg-secondary text-on-secondary"
-                          : "bg-surface-container-lowest border border-outline-variant text-primary hover:bg-surface-container"
-                      }`}
-                    >
-                      {pushCargando
-                        ? "..."
-                        : pushActivo
-                        ? "Activas"
-                        : "Activar"}
-                    </button>
-                  </div>
-
-                  {pushMsg && (
-                    <p className="text-[11px] text-on-surface-variant bg-surface-container-low px-3 py-2 rounded-xl">
-                      {pushMsg}
-                    </p>
-                  )}
-
-                  {/* Copias por correo electrónico */}
-                  <div className="rounded-2xl border border-outline-variant/50 bg-surface-container-low/50 p-3.5 flex items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <Mail className="w-4 h-4 text-secondary shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-primary">
-                          Copias por email
-                        </p>
-                        <p className="text-[11px] text-on-surface-variant leading-snug">
-                          Recibir comunicados y PDFs en tu correo.
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        actualizarPreferenciaEmail(!usuario.notificacionesEmail)
-                      }
-                      className={`btn-press shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-                        usuario.notificacionesEmail
-                          ? "bg-secondary text-on-secondary"
-                          : "bg-surface-container-lowest border border-outline-variant text-primary hover:bg-surface-container"
-                      }`}
-                    >
-                      {usuario.notificacionesEmail ? "Activas" : "Inactivas"}
-                    </button>
-                  </div>
-                </div>
-              </section>
-
-              {/* 3. Accesos directos: Ayuda y Planes */}
-              <section className="space-y-2">
-                <h2 className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Ayuda y Plan
-                </h2>
-                <div className="rounded-2xl border border-outline-variant/50 divide-y divide-outline-variant/30 overflow-hidden bg-surface-container-lowest">
-                  <Link
-                    href="/ayuda"
-                    onClick={() => setAbierto(false)}
-                    className="flex items-center justify-between px-4 py-3.5 hover:bg-surface-container-low/70 transition-colors"
-                  >
-                    <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-primary">
-                      <HelpCircle className="w-4 h-4 text-secondary" />
-                      Centro de Ayuda y Guías
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-outline" />
-                  </Link>
-                  <Link
-                    href="/planes"
-                    onClick={() => setAbierto(false)}
-                    className="flex items-center justify-between px-4 py-3.5 hover:bg-surface-container-low/70 transition-colors"
-                  >
-                    <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-primary">
-                      <Crown className="w-4 h-4 text-amber-700" />
-                      Planes Gratis vs. PRO
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-outline" />
-                  </Link>
-                </div>
-              </section>
-
-              {/* 4. Sesión y Baja de cuenta */}
-              <section className="space-y-2.5 pt-2 border-t border-outline-variant/40">
-                <button
-                  type="button"
-                  onClick={handleSalir}
-                  className="btn-press w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-surface-container-low hover:bg-surface-container text-primary text-xs font-bold border border-outline-variant/50"
-                >
-                  <LogOut className="w-4 h-4" />
-                  Cerrar sesión
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmTexto("");
-                    setErrorBaja(null);
-                    setModalBajaPaso(1);
-                  }}
-                  className="btn-press w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-error-container/40 hover:bg-error-container/70 text-on-error-container text-xs font-semibold"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Darse de baja / Eliminar mi cuenta
-                </button>
-              </section>
-            </div>
-          </aside>
-        </div>
-      )}
-
-      {/* Modal de confirmación doble para eliminar cuenta */}
-      {modalBajaPaso > 0 && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-primary/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-3xl bg-surface-container-lowest border border-outline-variant/60 p-6 shadow-2xl space-y-4 animate-enter">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5 text-error">
-                <AlertTriangle className="w-5 h-5 shrink-0" />
-                <h3 className="font-editorial text-xl text-primary">
-                  {modalBajaPaso === 1
-                    ? "¿Seguro que quieres darte de baja?"
-                    : "Confirmación final de baja"}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalBajaPaso(0)}
-                aria-label="Cerrar confirmación"
-                className="p-1.5 rounded-lg hover:bg-surface-container-low text-outline"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {modalBajaPaso === 1 ? (
-              <>
-                <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-                  Al eliminar tu cuenta perderás el acceso a Techo y Hecho y se
-                  borrarán tus datos personales y suscripciones de avisos. Si
-                  tienes contratos históricos con otra parte, se mantendrán
-                  anonimizados para no perjudicar sus justificantes legales.
-                </p>
-                <p className="text-xs text-on-surface-variant">
-                  También puedes consultar más detalles en{" "}
-                  <Link
-                    href="/legal/eliminar-cuenta"
-                    onClick={() => {
-                      setModalBajaPaso(0);
-                      setAbierto(false);
-                    }}
-                    className="font-semibold text-secondary underline underline-offset-2"
-                  >
-                    Eliminación de cuenta
-                  </Link>
-                  .
-                </p>
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalBajaPaso(0)}
-                    className="px-4 py-2 rounded-xl bg-surface-container-low text-xs font-semibold text-primary"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModalBajaPaso(2)}
-                    className="btn-press px-4 py-2 rounded-xl bg-error text-white text-xs font-bold"
-                  >
-                    Sí, continuar
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-                  Esta acción es irreversible. Escribe{" "}
-                  <strong className="text-primary">ELIMINAR</strong> para
-                  confirmar la baja definitiva de tu cuenta.
-                </p>
-                <input
-                  type="text"
-                  value={confirmTexto}
-                  onChange={(e) => setConfirmTexto(e.target.value)}
-                  placeholder="Escribe ELIMINAR"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant text-sm text-primary focus:outline-none focus:border-error"
-                />
-                {errorBaja && (
-                  <p className="text-xs text-error font-semibold">{errorBaja}</p>
-                )}
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setModalBajaPaso(1)}
-                    disabled={borrandoCuenta}
-                    className="px-4 py-2 rounded-xl bg-surface-container-low text-xs font-semibold text-primary"
-                  >
-                    Volver
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      borrandoCuenta ||
-                      confirmTexto.trim().toUpperCase() !== "ELIMINAR"
-                    }
-                    onClick={handleConfirmarBaja}
-                    className="btn-press px-4 py-2 rounded-xl bg-error text-white text-xs font-bold disabled:opacity-50"
-                  >
-                    {borrandoCuenta
-                      ? "Eliminando..."
-                      : "Eliminar cuenta definitivamente"}
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      )}
+      {drawerOverlay}
+      {modalBajaOverlay}
     </>
   );
 }

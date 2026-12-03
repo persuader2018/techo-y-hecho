@@ -14,6 +14,7 @@ import {
   Crown,
   Download,
   Edit3,
+  FileDown,
   FileText,
   Flag,
   History,
@@ -21,6 +22,7 @@ import {
   Mail,
   MessageCircle,
   Plus,
+  Scale,
   Share2,
   Sparkles,
   Trash2,
@@ -30,9 +32,11 @@ import {
   Wrench,
   X,
   XCircle,
+  ZoomIn,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import {
+  calcularPlazo15Dias,
   formatearDiaPago,
   isAndroidTwa,
   useApp,
@@ -41,6 +45,7 @@ import { calcularActualizacionRenta } from "@/lib/calculadora-renta-2026";
 import {
   AVISO_IMPAGO_ESTANDAR_LAU,
   calcularCicloPagoMensual,
+  renderizarAvisoImpago,
 } from "@/lib/impago-legal";
 import {
   evaluarActualizacionRentaLegal,
@@ -93,6 +98,7 @@ export default function PropietarioPage() {
     invitarParticipanteEmail,
     toggleAveriasVivienda,
     guardarConfigAvisoImpago,
+    actualizarEmailsInquilinos,
     mostrarToast,
   } = useApp();
 
@@ -176,6 +182,10 @@ export default function PropietarioPage() {
   const [guardandoImpago, setGuardandoImpago] = useState(false);
   const [generandoIaImpago, setGenerandoIaImpago] = useState(false);
   const [cambiandoAverias, setCambiandoAverias] = useState(false);
+  const [fotoAmpliada, setFotoAmpliada] = useState<string | null>(null);
+  const [descargandoPdfHist, setDescargandoPdfHist] = useState(false);
+  const [nuevoEmailInqDirecto, setNuevoEmailInqDirecto] = useState("");
+  const [guardandoEmailsInq, setGuardandoEmailsInq] = useState(false);
 
   useEffect(() => {
     const hoy = new Date().toISOString().slice(0, 10);
@@ -193,12 +203,29 @@ export default function PropietarioPage() {
     );
     setImporteDevolver(String(viviendaActiva.fianzaEur));
     setEmailsImpagoActivo(viviendaActiva.emailsImpagoIaActivos !== false);
+    const cicloActual = calcularCicloPagoMensual({
+      diaPagoMes: viviendaActiva.diaPagoMes,
+      rangoPagoFin: viviendaActiva.rangoPagoFin,
+    });
+    const nombresInquilinos =
+      viviendaActiva.inquilinos && viviendaActiva.inquilinos.length > 0
+        ? viviendaActiva.inquilinos.map((i) => i.nombre).join(" y ")
+        : viviendaActiva.inquilinoNombre;
+    const basePlantilla =
+      viviendaActiva.plantillaAvisoImpago || AVISO_IMPAGO_ESTANDAR_LAU;
     setPlantillaImpago(
-      viviendaActiva.plantillaAvisoImpago || AVISO_IMPAGO_ESTANDAR_LAU
+      renderizarAvisoImpago(basePlantilla, {
+        inquilinoNombre: nombresInquilinos,
+        propietarioNombre: usuario?.nombre || viviendaActiva.propietarioNombre,
+        viviendaDireccion: viviendaActiva.direccion,
+        periodoMes: cicloActual.periodoMesLabel,
+        importeEur: viviendaActiva.rentaBaseEur,
+        fechaLimitePago: cicloActual.fechaLimitePago,
+      })
     );
     setUltimoPdfRenta(null);
     setUltimoPdfCierre(null);
-  }, [viviendaActiva]);
+  }, [viviendaActiva, usuario?.nombre]);
 
   if (usuario && usuario.rol !== "propietario") {
     return (
@@ -495,11 +522,15 @@ export default function PropietarioPage() {
         diaPagoMes: viviendaActiva.diaPagoMes,
         rangoPagoFin: viviendaActiva.rangoPagoFin,
       });
+      const nombresInquilinos =
+        viviendaActiva.inquilinos && viviendaActiva.inquilinos.length > 0
+          ? viviendaActiva.inquilinos.map((i) => i.nombre).join(" y ")
+          : viviendaActiva.inquilinoNombre;
       const res = await fetch("/api/ia/aviso-impago", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          inquilinoNombre: viviendaActiva.inquilinoNombre,
+          inquilinoNombre: nombresInquilinos,
           propietarioNombre: usuario?.nombre || viviendaActiva.propietarioNombre,
           viviendaDireccion: viviendaActiva.direccion,
           periodoMes: ciclo.periodoMesLabel,
@@ -513,12 +544,101 @@ export default function PropietarioPage() {
         setPlantillaImpago(String(data.texto));
         mostrarToast(
           data.fuente === "gemini"
-            ? "Aviso educado redactado con IA. Revísalo y pulsa Guardar."
-            : "Cargado aviso legal estándar LAU."
+            ? "Aviso cordial redactado con IA con los datos del piso. Revísalo y pulsa Guardar."
+            : "Cargado aviso legal estándar LAU auto-rellenado."
         );
       }
     } finally {
       setGenerandoIaImpago(false);
+    }
+  };
+
+  const handleDescargarHistoricoPdf = async () => {
+    if (!viviendaActiva) return;
+    setDescargandoPdfHist(true);
+    try {
+      const res = await fetch("/api/pdf/historico-averias", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          viviendaDireccion: viviendaActiva.direccion,
+          viviendaMunicipio: viviendaActiva.municipio,
+          codigoContrato: viviendaActiva.codigoVinculacion,
+          fechaInicioContrato: viviendaActiva.fechaInicio,
+          propietarioNombre: usuario?.nombre || viviendaActiva.propietarioNombre,
+          inquilinoNombre: viviendaActiva.inquilinoNombre,
+          inquilinos:
+            viviendaActiva.inquilinos && viviendaActiva.inquilinos.length > 0
+              ? viviendaActiva.inquilinos.map((i) => ({
+                  nombre: i.nombre,
+                  email: i.email,
+                }))
+              : [
+                  {
+                    nombre: viviendaActiva.inquilinoNombre,
+                    email: viviendaActiva.inquilinoEmail,
+                  },
+                ],
+          incidencias: viviendaActiva.incidencias.map((inc) => {
+            const plazo = calcularPlazo15Dias(inc);
+            return {
+              titulo: inc.titulo,
+              descripcion: inc.descripcion,
+              fechaReporte: inc.fechaReporte,
+              urgencia: inc.urgencia,
+              estado: inc.estado,
+              estadoEtiqueta:
+                inc.estado === "denegada_no_conforme"
+                  ? "Denegada Casero · No conforme inquilino"
+                  : inc.estado === "resuelta_conforme"
+                  ? `Resuelta · Conforme (${inc.conformidadInquilinoFecha || ""})`
+                  : inc.estado === "descuento_aplicado"
+                  ? "Descuento aplicado en renta (Art. 21 LAU)"
+                  : inc.estado === "denegada"
+                  ? "Denegada por propietario"
+                  : inc.estado === "aprobada_tecnico"
+                  ? "Técnico asignado"
+                  : inc.estado === "aprobada_presupuesto"
+                  ? "Presupuesto aprobado"
+                  : "Pendiente de respuesta",
+              noConformeInquilinoEn: inc.noConformeInquilinoFecha,
+              fechaTecnicoAsignado: inc.fechaTecnicoAsignadoIso,
+              diasTranscurridos: plazo.diasTranscurridos,
+              responsableIa: inc.responsableIa,
+              articuloLau: inc.articuloLau,
+              dictamenIa: inc.dictamenIa,
+              guiaEmergencia: inc.guiaEmergencia,
+              presupuestoInquilinoEur: inc.presupuestoInquilinoEur,
+              notaPresupuestoInquilino: inc.notaPresupuestoInquilino,
+              facturaDescuentoEur: inc.facturaDescuentoEur,
+              respuestaPropietario: inc.respuestaPropietario,
+              motivoDenegacion: inc.motivoDenegacion,
+              conformidadInquilinoEn: inc.conformidadInquilinoFecha,
+              fotos: inc.fotos,
+            };
+          }),
+          formato: "base64",
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.pdfBase64) {
+        descargarPdfBase64(
+          String(data.pdfBase64),
+          String(
+            data.filename ||
+              `Historico_Averias_${viviendaActiva.codigoVinculacion}.pdf`
+          )
+        );
+        mostrarToast("Histórico completo de averías descargado en PDF.");
+      } else {
+        mostrarToast(
+          data.error || "No se pudo generar el PDF del histórico en este momento."
+        );
+      }
+    } catch {
+      mostrarToast("Error de conexión al generar el PDF del histórico.");
+    } finally {
+      setDescargandoPdfHist(false);
     }
   };
 
@@ -779,6 +899,110 @@ export default function PropietarioPage() {
           </div>
         )}
 
+        {/* Bloque directo de emails de inquilinos vinculados (visibles y editables) */}
+        {viviendaActiva && tab !== "nuevo" && (
+          <div className="bg-surface-container-lowest rounded-2xl p-4 sm:p-5 border border-outline-variant/40 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-primary">
+                <Mail className="w-4 h-4 text-secondary" />
+                Emails de los inquilinos vinculados
+              </div>
+              <span className="text-[11px] text-outline">
+                Usados para comunicados legales, PDFs y avisos de impago
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {(viviendaActiva.emailsInquilinos &&
+              viviendaActiva.emailsInquilinos.length > 0
+                ? viviendaActiva.emailsInquilinos
+                : viviendaActiva.inquilinoEmail
+                ? [viviendaActiva.inquilinoEmail]
+                : []
+              ).length === 0 ? (
+                <span className="text-xs text-outline italic">
+                  Sin email registrado aún. Añade el correo de tu inquilino
+                  aquí:
+                </span>
+              ) : (
+                (viviendaActiva.emailsInquilinos &&
+                viviendaActiva.emailsInquilinos.length > 0
+                  ? viviendaActiva.emailsInquilinos
+                  : [viviendaActiva.inquilinoEmail]
+                ).map((em) => (
+                  <span
+                    key={em}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-low border border-outline-variant/50 text-xs font-semibold text-primary"
+                  >
+                    {em}
+                    <button
+                      type="button"
+                      disabled={guardandoEmailsInq}
+                      onClick={async () => {
+                        setGuardandoEmailsInq(true);
+                        const actuales =
+                          viviendaActiva.emailsInquilinos &&
+                          viviendaActiva.emailsInquilinos.length > 0
+                            ? viviendaActiva.emailsInquilinos
+                            : viviendaActiva.inquilinoEmail
+                            ? [viviendaActiva.inquilinoEmail]
+                            : [];
+                        await actualizarEmailsInquilinos(
+                          viviendaActiva.id,
+                          actuales.filter((x) => x !== em)
+                        );
+                        setGuardandoEmailsInq(false);
+                      }}
+                      aria-label={`Quitar ${em}`}
+                      className="text-outline hover:text-red-700"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const limpio = nuevoEmailInqDirecto.trim().toLowerCase();
+                if (!limpio || !limpio.includes("@")) return;
+                setGuardandoEmailsInq(true);
+                const actuales =
+                  viviendaActiva.emailsInquilinos &&
+                  viviendaActiva.emailsInquilinos.length > 0
+                    ? viviendaActiva.emailsInquilinos
+                    : viviendaActiva.inquilinoEmail
+                    ? [viviendaActiva.inquilinoEmail]
+                    : [];
+                await actualizarEmailsInquilinos(viviendaActiva.id, [
+                  ...actuales,
+                  limpio,
+                ]);
+                setNuevoEmailInqDirecto("");
+                setGuardandoEmailsInq(false);
+              }}
+              className="flex flex-col sm:flex-row gap-2"
+            >
+              <input
+                type="email"
+                value={nuevoEmailInqDirecto}
+                onChange={(e) => setNuevoEmailInqDirecto(e.target.value)}
+                placeholder="Añadir email de inquilino (ej. inquilino@correo.es)"
+                className="flex-1 px-3.5 py-2 rounded-xl bg-surface-container-low text-xs text-primary border border-outline-variant/40"
+              />
+              <button
+                type="submit"
+                disabled={guardandoEmailsInq || !nuevoEmailInqDirecto.trim()}
+                className="btn-press px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-bold disabled:opacity-50"
+              >
+                {guardandoEmailsInq ? "Guardando..." : "Añadir email"}
+              </button>
+            </form>
+          </div>
+        )}
+
         {/* SUBMENÚ 1: EXPEDIENTES PENDIENTES */}
         {viviendaActiva && tab === "pendientes" && (
           <div className="space-y-4">
@@ -794,15 +1018,25 @@ export default function PropietarioPage() {
                 </p>
               </div>
             ) : (
-              pendientes.map((inc) => (
+              pendientes.map((inc) => {
+                const plazo = calcularPlazo15Dias(inc);
+                return (
                 <article
                   key={inc.id}
                   className="bg-surface-container-lowest rounded-2xl p-6 border-2 border-amber-200 shadow-xs space-y-5"
                 >
                   <div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold uppercase">
-                      {inc.articuloLau} · Quedan {inc.diasRestantesPlazo15} días
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-bold uppercase">
+                        {inc.articuloLau} · {plazo.etiquetaContador}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-surface-container text-primary text-[11px] font-bold uppercase">
+                        Urgencia: {inc.urgencia}
+                      </span>
+                      <span className="text-xs text-outline">
+                        Reportada: {inc.fechaReporte}
+                      </span>
+                    </div>
                     <h2 className="font-editorial text-2xl text-primary mt-1.5">
                       {inc.titulo}
                     </h2>
@@ -811,15 +1045,47 @@ export default function PropietarioPage() {
                     </p>
                   </div>
 
+                  {/* Análisis completo de la IA siempre visible para el propietario */}
+                  <div className="p-4 rounded-xl bg-surface-container-low border border-outline-variant/40 text-xs space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-bold text-primary">
+                        <Scale className="w-4 h-4 text-secondary" />
+                        Análisis IA ({inc.articuloLau})
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-bold uppercase">
+                        Responsable estimado: {inc.responsableIa}
+                      </span>
+                    </div>
+                    <p className="text-on-surface-variant leading-relaxed">
+                      {inc.dictamenIa}
+                    </p>
+                    {inc.guiaEmergencia && (
+                      <p className="text-primary">
+                        <strong>Guía de emergencia:</strong>{" "}
+                        {inc.guiaEmergencia}
+                      </p>
+                    )}
+                  </div>
+
                   {inc.fotos.length > 0 && (
                     <div className="flex flex-wrap gap-3">
                       {inc.fotos.map((src, idx) => (
-                        <img
+                        <button
                           key={idx}
-                          src={src}
-                          alt={`Foto ${idx + 1}`}
-                          className="w-28 h-20 rounded-xl object-cover border border-outline-variant"
-                        />
+                          type="button"
+                          onClick={() => setFotoAmpliada(src)}
+                          className="relative group rounded-xl overflow-hidden border border-outline-variant focus:outline-none"
+                          title="Pulsa para ampliar la foto"
+                        >
+                          <img
+                            src={src}
+                            alt={`Foto ${idx + 1}`}
+                            className="w-28 h-20 object-cover"
+                          />
+                          <span className="absolute bottom-1 right-1 p-1 rounded-md bg-black/65 text-white">
+                            <ZoomIn className="w-3.5 h-3.5" />
+                          </span>
+                        </button>
                       ))}
                     </div>
                   )}
@@ -955,14 +1221,39 @@ export default function PropietarioPage() {
                     </div>
                   )}
                 </article>
-              ))
+                );
+              })
             )}
           </div>
         )}
 
         {/* SUBMENÚ 2: HISTÓRICO */}
         {viviendaActiva && tab === "historico" && (
-          <div className="space-y-3">
+          <div className="space-y-4">
+            {viviendaActiva.incidencias.length > 0 && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/40">
+                <div className="text-xs text-on-surface-variant">
+                  <strong className="text-primary block">
+                    Dossier probatorio de averías (PDF)
+                  </strong>
+                  Descarga el histórico completo de esta vivienda con todas las
+                  averías, fechas, estados, resoluciones, presupuestos y
+                  análisis de la IA.
+                </div>
+                <button
+                  type="button"
+                  disabled={descargandoPdfHist}
+                  onClick={handleDescargarHistoricoPdf}
+                  className="btn-press shrink-0 px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <FileDown className="w-4 h-4" />
+                  {descargandoPdfHist
+                    ? "Generando PDF..."
+                    : "Descargar histórico completo en PDF"}
+                </button>
+              </div>
+            )}
+
             {historico.length === 0 ? (
               <div className="bg-surface-container-lowest rounded-2xl p-8 text-center border border-outline-variant/40 text-sm text-on-surface-variant">
                 Aún no hay expedientes en el histórico de esta vivienda.
@@ -971,39 +1262,82 @@ export default function PropietarioPage() {
               historico.map((inc) => (
                 <div
                   key={inc.id}
-                  className="bg-surface-container-lowest rounded-2xl p-5 border border-outline-variant/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="bg-surface-container-lowest rounded-2xl p-5 border border-outline-variant/40 space-y-3"
                 >
-                  <div className="space-y-1">
-                    <h3 className="font-editorial text-xl text-primary">
-                      {inc.titulo}
-                    </h3>
-                    <p className="text-xs text-on-surface-variant">
-                      {inc.respuestaPropietario ||
-                        inc.motivoDenegacion ||
-                        inc.dictamenIa}
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="px-2 py-0.5 rounded-full bg-surface-container text-primary font-bold uppercase">
+                          {inc.articuloLau} · IA: {inc.responsableIa}
+                        </span>
+                        <span className="text-outline">{inc.fechaReporte}</span>
+                      </div>
+                      <h3 className="font-editorial text-xl text-primary">
+                        {inc.titulo}
+                      </h3>
+                      <p className="text-xs text-on-surface-variant">
+                        {inc.respuestaPropietario ||
+                          inc.motivoDenegacion ||
+                          inc.dictamenIa}
+                      </p>
+                    </div>
+                    <div className="shrink-0">
+                      {inc.estado === "resuelta_conforme" && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Conformidad inquilino ({inc.conformidadInquilinoFecha})
+                        </span>
+                      )}
+                      {inc.estado === "descuento_aplicado" && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Descuento aplicado ({inc.facturaDescuentoEur ?? "—"} €)
+                        </span>
+                      )}
+                      {(inc.estado === "aprobada_presupuesto" ||
+                        inc.estado === "aprobada_tecnico") && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-sky-100 text-sky-900 text-xs font-bold">
+                          <Clock className="w-3.5 h-3.5" />
+                          Esperando conformidad del inquilino
+                        </span>
+                      )}
+                      {inc.estado === "denegada" && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-red-100 text-red-900 text-xs font-bold">
+                          <XCircle className="w-3.5 h-3.5" />
+                          Denegada por casero
+                        </span>
+                      )}
+                      {inc.estado === "denegada_no_conforme" && (
+                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-red-100 text-red-900 text-xs font-bold">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Denegada Casero · No conforme inquilino
+                          {inc.noConformeInquilinoFecha
+                            ? ` (${inc.noConformeInquilinoFecha})`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="shrink-0">
-                    {inc.estado === "resuelta_conforme" && (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Conformidad inquilino ({inc.conformidadInquilinoFecha})
-                      </span>
-                    )}
-                    {(inc.estado === "aprobada_presupuesto" ||
-                      inc.estado === "aprobada_tecnico") && (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-sky-100 text-sky-900 text-xs font-bold">
-                        <Clock className="w-3.5 h-3.5" />
-                        Esperando conformidad del inquilino
-                      </span>
-                    )}
-                    {inc.estado === "denegada" && (
-                      <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-red-100 text-red-900 text-xs font-bold">
-                        <XCircle className="w-3.5 h-3.5" />
-                        Denegada
-                      </span>
-                    )}
-                  </div>
+
+                  {inc.fotos.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {inc.fotos.map((src, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setFotoAmpliada(src)}
+                          className="relative rounded-lg overflow-hidden border border-outline-variant"
+                          title="Pulsa para ampliar"
+                        >
+                          <img
+                            src={src}
+                            alt={`Foto histórico ${idx + 1}`}
+                            className="w-20 h-14 object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))
             )}
@@ -1513,8 +1847,15 @@ export default function PropietarioPage() {
                   El día 1 se genera el recibo pendiente y, si pasa la fecha
                   límite de pago sin abono (por defecto día 5 o tu día final
                   configurado), se marca en <strong>rojo</strong> y se envía
-                  automáticamente este aviso legal educado por email al
-                  inquilino.
+                  automáticamente este aviso legal cordial por email a los
+                  inquilinos vinculados (
+                  <strong className="text-primary">
+                    {(viviendaActiva.emailsInquilinos &&
+                    viviendaActiva.emailsInquilinos.length > 0
+                      ? viviendaActiva.emailsInquilinos.join(", ")
+                      : viviendaActiva.inquilinoEmail) || "sin email aún"}
+                  </strong>
+                  ).
                 </p>
 
                 <label className="flex items-center gap-2 text-xs font-semibold text-primary cursor-pointer">
@@ -1530,7 +1871,7 @@ export default function PropietarioPage() {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-[11px] font-semibold text-outline">
-                      Texto del aviso legal (puedes editarlo libremente)
+                      Texto final listo para enviar (puedes editarlo libremente)
                     </label>
                     <button
                       type="button"
@@ -1541,7 +1882,7 @@ export default function PropietarioPage() {
                       <Sparkles className="w-3.5 h-3.5" />
                       {generandoIaImpago
                         ? "Redactando..."
-                        : "Redactar versión educada con IA"}
+                        : "Redactar versión cordial con IA"}
                     </button>
                   </div>
                   <textarea
@@ -1608,7 +1949,8 @@ export default function PropietarioPage() {
               gestionar 2 o más pisos en alquiler (propios o compartidos),
               generar documentos legales en PDF y acceder al{" "}
               <strong>Catálogo de Inquilinos Verificados</strong>, activa el
-              Plan PRO (0,99 €/mes los 3 primeros meses, después 2,99 €/mes).
+              Plan PRO (1er mes gratuito de prueba y 2,99 €/mes a partir del
+              3er mes).
             </p>
             <div className="flex flex-wrap gap-3">
               <Link
@@ -2124,6 +2466,45 @@ export default function PropietarioPage() {
                 Enviar invitación de copropietario por WhatsApp
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: LIGHTBOX VISOR AMPLIADO DE FOTOS DE AVERÍAS */}
+      {fotoAmpliada && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setFotoAmpliada(null)}
+        >
+          <div
+            className="relative max-w-4xl w-full max-h-[90vh] flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-end gap-2">
+              <a
+                href={fotoAmpliada}
+                download
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Download className="w-4 h-4" />
+                Descargar
+              </a>
+              <button
+                type="button"
+                onClick={() => setFotoAmpliada(null)}
+                className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white"
+                aria-label="Cerrar visor"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={fotoAmpliada}
+              alt="Foto ampliada de la avería"
+              className="max-h-[78vh] w-auto rounded-2xl object-contain shadow-2xl border border-white/20"
+            />
           </div>
         </div>
       )}

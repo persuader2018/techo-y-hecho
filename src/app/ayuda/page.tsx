@@ -206,7 +206,7 @@ const PREGUNTAS_FRECUENTES = [
   {
     pregunta: "¿Puedo cancelar el Plan PRO cuando quiera?",
     respuesta:
-      "Sí, sin permanencia ni penalizaciones. La oferta de lanzamiento es de 0,99 €/mes durante los 3 primeros meses y después 2,99 €/mes, y puedes darte de baja en cualquier momento.",
+      "Sí, sin permanencia ni penalizaciones. El Plan PRO incluye el 1er mes gratuito de prueba y cuesta 2,99 €/mes a partir del 3er mes, y puedes darte de baja en cualquier momento.",
   },
 ];
 
@@ -387,7 +387,7 @@ export default function AyudaPage() {
                 Plan PRO · Oferta de lanzamiento
               </div>
               <h2 className="font-editorial text-2xl sm:text-3xl tracking-tight">
-                0,99 €/mes los 3 primeros meses, luego 2,99 €/mes
+                1er mes gratuito de prueba y 2,99 €/mes a partir del 3er mes
               </h2>
               <p className="text-sm text-primary-fixed leading-relaxed max-w-2xl">
                 Pensado para propietarios que gestionan 2 o más viviendas (propias

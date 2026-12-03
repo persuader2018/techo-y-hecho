@@ -35,20 +35,40 @@ export async function POST(request: Request) {
     }
 
     const admin = getSupabaseAdmin();
-    if (!admin) {
-      return NextResponse.json(
-        { ok: false, error: "Falta SUPABASE_SERVICE_ROLE_KEY en el servidor." },
-        { status: 503 }
-      );
+    let customerId: string | null = null;
+
+    if (admin) {
+      const { data: perfil } = await admin
+        .from("perfiles")
+        .select("stripe_customer_id")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      if (perfil?.stripe_customer_id) {
+        try {
+          const retrieved = await stripe.customers.retrieve(
+            String(perfil.stripe_customer_id)
+          );
+          if (retrieved && !("deleted" in retrieved && retrieved.deleted)) {
+            customerId = retrieved.id;
+          }
+        } catch {
+          // Customer de otro modo -> buscar por email abajo
+        }
+      }
     }
 
-    const { data: perfil } = await admin
-      .from("perfiles")
-      .select("stripe_customer_id")
-      .eq("id", user.id)
-      .maybeSingle();
+    if (!customerId && user.email) {
+      const byEmail = await stripe.customers.list({
+        email: user.email.toLowerCase(),
+        limit: 1,
+      });
+      if (byEmail.data[0]?.id) {
+        customerId = byEmail.data[0].id;
+      }
+    }
 
-    if (!perfil?.stripe_customer_id) {
+    if (!customerId) {
       return NextResponse.json(
         {
           ok: false,
@@ -66,7 +86,7 @@ export async function POST(request: Request) {
     const siteUrl = getSiteUrl(request);
 
     const portalSession = await stripe.billingPortal.sessions.create({
-      customer: String(perfil.stripe_customer_id),
+      customer: customerId,
       return_url: `${siteUrl}${returnPath}`,
     });
 

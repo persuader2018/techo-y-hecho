@@ -19,6 +19,7 @@ export type EstadoIncidencia =
   | "aprobada_presupuesto"
   | "aprobada_tecnico"
   | "denegada"
+  | "denegada_no_conforme"
   | "resuelta_conforme"
   | "descuento_aplicado";
 
@@ -41,7 +42,10 @@ export interface IncidenciaDemo {
   motivoDenegacion?: string;
   facturaDescuentoEur?: number;
   fechaReporte: string;
+  fechaReporteIso?: string;
+  fechaTecnicoAsignadoIso?: string;
   conformidadInquilinoFecha?: string;
+  noConformeInquilinoFecha?: string;
 }
 
 export interface FotoEstadoInicial {
@@ -123,6 +127,7 @@ export interface ViviendaContratoDemo {
   organismoFianza: string;
   numeroDepositoFianza: string;
   resguardoFianzaVerificado: boolean;
+  propietarioId?: string;
   propietarioNombre: string;
   propietarioEmail: string;
   autorizaCompartirTelefono?: boolean;
@@ -141,6 +146,7 @@ export interface ViviendaContratoDemo {
   nombreCertificadoEnergetico?: string;
   inquilinoNombre: string;
   inquilinoEmail: string;
+  emailsInquilinos?: string[];
   inquilinos?: ParticipanteVivienda[];
   propietarios?: ParticipanteVivienda[];
   idPasaporteInquicheck: string;

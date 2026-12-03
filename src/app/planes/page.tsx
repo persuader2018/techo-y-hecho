@@ -16,15 +16,77 @@ import { isAndroidTwa, useApp } from "@/components/AppContext";
 import { supabase } from "@/lib/supabase";
 
 export default function PlanesPage() {
-  const { usuario, mostrarToast } = useApp();
+  const { usuario, recargarPerfil, mostrarToast } = useApp();
   const [enAppAndroid, setEnAppAndroid] = useState(false);
   const [cargandoCheckout, setCargandoCheckout] = useState(false);
   const [cargandoPortal, setCargandoPortal] = useState(false);
+  const [verificandoPago, setVerificandoPago] = useState(false);
   const [avisoStripe, setAvisoStripe] = useState<string | null>(null);
+  const [pagoConfirmadoMsg, setPagoConfirmadoMsg] = useState<string | null>(
+    null
+  );
 
   useEffect(() => {
     setEnAppAndroid(isAndroidTwa());
   }, []);
+
+  // Verificar retorno de Stripe (?session_id=... o ?pago=ok&session_id=...)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const sessionId = params.get("session_id");
+    if (!sessionId) return;
+
+    let cancelado = false;
+    const verificar = async () => {
+      setVerificandoPago(true);
+      try {
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+        };
+        if (supabase) {
+          const { data } = await supabase.auth.getSession();
+          if (data.session?.access_token) {
+            headers.Authorization = `Bearer ${data.session.access_token}`;
+          }
+        }
+        const res = await fetch("/api/stripe/verify-session", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ sessionId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (cancelado) return;
+        if (res.ok && (data.ok || data.esPro || data.es_pro)) {
+          await recargarPerfil();
+          setPagoConfirmadoMsg(
+            "¡Plan PRO activado correctamente! Ya tienes acceso a todas las ventajas PRO."
+          );
+          mostrarToast("¡Bienvenido al Plan PRO de Techo y Hecho!");
+          window.history.replaceState({}, "", "/planes");
+        } else {
+          setAvisoStripe(
+            data.error ||
+              data.mensaje ||
+              "Estamos confirmando tu suscripción con Stripe. Recarga en unos segundos si aún no ves el Plan PRO activo."
+          );
+        }
+      } catch {
+        if (!cancelado) {
+          setAvisoStripe(
+            "No pudimos verificar automáticamente el pago. Si el cobro se completó, tu Plan PRO se activará en breve."
+          );
+        }
+      } finally {
+        if (!cancelado) setVerificandoPago(false);
+      }
+    };
+
+    void verificar();
+    return () => {
+      cancelado = true;
+    };
+  }, [recargarPerfil, mostrarToast]);
 
   const obtenerAuthHeaders = async (): Promise<Record<string, string>> => {
     const headers: Record<string, string> = {
@@ -48,7 +110,7 @@ export default function PlanesPage() {
     }
     if (usuario.esDemo) {
       setAvisoStripe(
-        "Estás en modo Demo. Crea tu cuenta gratuita para suscribirte al Plan PRO con la oferta de lanzamiento (0,99 €/mes los 3 primeros meses)."
+        "Estás en modo Demo. Crea tu cuenta gratuita para activar el Plan PRO con tu 1er mes gratuito de prueba."
       );
       return;
     }
@@ -64,6 +126,7 @@ export default function PlanesPage() {
           userId: usuario.id,
           email: usuario.email,
           plan: "pro_mensual",
+          returnPath: "/planes",
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -100,6 +163,7 @@ export default function PlanesPage() {
         body: JSON.stringify({
           userId: usuario.id,
           email: usuario.email,
+          returnPath: "/planes",
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -136,6 +200,18 @@ export default function PlanesPage() {
             primera vivienda gratis para siempre.
           </p>
         </div>
+
+        {verificandoPago && (
+          <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 text-xs text-sky-950 text-center font-semibold">
+            Verificando tu suscripción con Stripe y activando el Plan PRO...
+          </div>
+        )}
+
+        {pagoConfirmadoMsg && (
+          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 text-center font-semibold">
+            {pagoConfirmadoMsg}
+          </div>
+        )}
 
         {avisoStripe && (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 text-center">
@@ -200,20 +276,21 @@ export default function PlanesPage() {
                   Plan Pro · Propietarios
                 </span>
                 <span className="px-2.5 py-1 rounded-full bg-emerald-400/20 text-emerald-200 text-[11px] font-bold">
-                  Oferta lanzamiento
+                  1er mes gratis
                 </span>
               </div>
 
               <div className="space-y-1">
                 <div>
-                  <span className="font-editorial text-4xl">0,99 €</span>
+                  <span className="font-editorial text-4xl">0 €</span>
                   <span className="text-xs text-primary-fixed-dim">
                     {" "}
-                    / mes los 3 primeros meses
+                    el 1er mes gratuito de prueba
                   </span>
                 </div>
                 <p className="text-xs text-amber-200 font-semibold">
-                  Después 2,99 €/mes · Date de baja en cualquier momento.
+                  2,99 €/mes a partir del 3er mes · Date de baja en cualquier
+                  momento.
                 </p>
               </div>
 
@@ -231,17 +308,18 @@ export default function PlanesPage() {
                     <strong className="text-white">
                       Documentos legales en PDF y envío por email:
                     </strong>{" "}
-                    comunicado de actualización de renta y documento de fin de
-                    contrato y liquidación de fianza listos para firmar.
+                    comunicado de actualización de renta, fin de contrato y
+                    avisos automáticos por impago con IA.
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-secondary-fixed shrink-0 mt-0.5" />
                   <span>
                     <strong className="text-white">
-                      Catálogo de Inquilinos Verificados
+                      Control total por piso y Catálogo Verificado:
                     </strong>{" "}
-                    con scoring de solvencia y % de pagos puntuales reales.
+                    activa o desactiva averías por vivienda y consulta el
+                    catálogo de inquilinos con solvencia verificada.
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -299,7 +377,7 @@ export default function PlanesPage() {
                     <CreditCard className="w-4 h-4 text-secondary" />
                     {cargandoCheckout
                       ? "Conectando con Stripe..."
-                      : "Activar Plan PRO (0,99 €/mes los 3 primeros meses)"}
+                      : "Empezar 1er mes gratis (después 2,99 €/mes desde el 3er mes)"}
                   </button>
                 )}
 

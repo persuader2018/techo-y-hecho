@@ -7,19 +7,45 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
+  FileDown,
   History,
   Plus,
   Scale,
   Sparkles,
   Wrench,
+  X,
   XCircle,
+  ZoomIn,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { useApp } from "@/components/AppContext";
+import { calcularPlazo15Dias, useApp } from "@/components/AppContext";
 import { subirImagenSeguro } from "@/lib/storage";
 
 type SubTab = "activas" | "nueva" | "historico";
+
+function descargarPdfBase64(base64: string, filename: string) {
+  try {
+    const clean = base64.includes(",") ? base64.split(",")[1] : base64;
+    const binary = window.atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch {
+    // Silencioso
+  }
+}
 
 export default function AveriasPage() {
   const router = useRouter();
@@ -28,8 +54,10 @@ export default function AveriasPage() {
     viviendaActiva,
     crearIncidencia,
     darConformidadInquilino,
-    simularVencimiento15Dias,
     aplicarDescuentoIncidencia,
+    eliminarFotoIncidencia,
+    marcarNoConformeInquilino,
+    mostrarToast,
   } = useApp();
 
   const averiasOcultas =
@@ -51,6 +79,8 @@ export default function AveriasPage() {
   const [analizando, setAnalizando] = useState(false);
   const [errorIa, setErrorIa] = useState<string | null>(null);
   const [facturas, setFacturas] = useState<Record<string, string>>({});
+  const [fotoAmpliada, setFotoAmpliada] = useState<string | null>(null);
+  const [descargandoPdf, setDescargandoPdf] = useState(false);
 
   if (averiasOcultas) {
     return null;
@@ -103,12 +133,13 @@ export default function AveriasPage() {
     (i) =>
       i.estado === "pendiente_aprobacion" ||
       i.estado === "aprobada_presupuesto" ||
-      i.estado === "aprobada_tecnico"
+      i.estado === "aprobada_tecnico" ||
+      i.estado === "denegada"
   );
   const historico = viviendaActiva.incidencias.filter(
     (i) =>
       i.estado === "resuelta_conforme" ||
-      i.estado === "denegada" ||
+      i.estado === "denegada_no_conforme" ||
       i.estado === "descuento_aplicado"
   );
 
@@ -123,6 +154,7 @@ export default function AveriasPage() {
       );
       setFotosPreview((prev) => [...prev, url]);
     }
+    e.target.value = "";
   };
 
   const handleReportar = async (e: React.FormEvent) => {
@@ -144,7 +176,7 @@ export default function AveriasPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Error al consultar IA");
 
-      crearIncidencia({
+      await crearIncidencia({
         titulo: titulo.trim(),
         descripcion: descripcion.trim(),
         urgencia: data.urgencia || "media",
@@ -152,10 +184,13 @@ export default function AveriasPage() {
         articuloLau: data.articulo_lau || "Art. 21 LAU",
         dictamenIa: data.explicacion || "Pendiente de revisión.",
         guiaEmergencia:
-          data.guia_emergencia || "Haz fotos con luz y evita manipular la instalación.",
+          data.guia_emergencia ||
+          "Haz fotos con luz y evita manipular la instalación.",
         busquedaBricolaje: data.busqueda_bricolaje || undefined,
         fotos: fotosPreview,
-        presupuestoInquilinoEur: presupuestoEur ? Number(presupuestoEur) : undefined,
+        presupuestoInquilinoEur: presupuestoEur
+          ? Number(presupuestoEur)
+          : undefined,
         notaPresupuestoInquilino: notaPresupuesto.trim() || undefined,
       });
 
@@ -171,6 +206,91 @@ export default function AveriasPage() {
       );
     } finally {
       setAnalizando(false);
+    }
+  };
+
+  const handleDescargarHistoricoPdf = async () => {
+    setDescargandoPdf(true);
+    try {
+      const res = await fetch("/api/pdf/historico-averias", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          viviendaDireccion: viviendaActiva.direccion,
+          viviendaMunicipio: viviendaActiva.municipio,
+          codigoContrato: viviendaActiva.codigoVinculacion,
+          propietarioNombre: viviendaActiva.propietarioNombre,
+          inquilinoNombre: usuario?.nombre || viviendaActiva.inquilinoNombre,
+          inquilinos:
+            viviendaActiva.inquilinos && viviendaActiva.inquilinos.length > 0
+              ? viviendaActiva.inquilinos.map((i) => ({
+                  nombre: i.nombre,
+                  email: i.email,
+                }))
+              : [
+                  {
+                    nombre: usuario?.nombre || viviendaActiva.inquilinoNombre,
+                    email: usuario?.email || viviendaActiva.inquilinoEmail,
+                  },
+                ],
+          incidencias: viviendaActiva.incidencias.map((inc) => {
+            const plazo = calcularPlazo15Dias(inc);
+            return {
+              titulo: inc.titulo,
+              descripcion: inc.descripcion,
+              fechaReporte: inc.fechaReporte,
+              estado:
+                inc.estado === "denegada_no_conforme"
+                  ? "Denegada Casero · No conforme inquilino"
+                  : inc.estado === "resuelta_conforme"
+                  ? `Resuelta · Conforme (${inc.conformidadInquilinoFecha || ""})`
+                  : inc.estado === "descuento_aplicado"
+                  ? "Descuento aplicado en renta (Art. 21 LAU)"
+                  : inc.estado === "denegada"
+                  ? "Denegada por propietario"
+                  : inc.estado === "aprobada_tecnico"
+                  ? "Técnico asignado"
+                  : inc.estado === "aprobada_presupuesto"
+                  ? "Presupuesto aprobado"
+                  : "Pendiente de respuesta",
+              urgencia: inc.urgencia,
+              responsableIa: inc.responsableIa,
+              articuloLau: inc.articuloLau,
+              dictamenIa: inc.dictamenIa,
+              guiaEmergencia: inc.guiaEmergencia,
+              presupuestoInquilinoEur: inc.presupuestoInquilinoEur,
+              facturaDescuentoEur: inc.facturaDescuentoEur,
+              respuestaPropietario: inc.respuestaPropietario,
+              motivoDenegacion: inc.motivoDenegacion,
+              conformidadInquilinoFecha: inc.conformidadInquilinoFecha,
+              noConformeInquilinoFecha: inc.noConformeInquilinoFecha,
+              fechaTecnicoAsignado: inc.fechaTecnicoAsignadoIso,
+              diasTranscurridos: plazo.diasTranscurridos,
+              fotos: inc.fotos,
+            };
+          }),
+          formato: "base64",
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.pdfBase64) {
+        descargarPdfBase64(
+          String(data.pdfBase64),
+          String(
+            data.filename ||
+              `Historico_Averias_${viviendaActiva.codigoVinculacion}.pdf`
+          )
+        );
+        mostrarToast("Histórico completo de averías descargado en PDF.");
+      } else {
+        mostrarToast(
+          data.error || "No se pudo generar el PDF del histórico en este momento."
+        );
+      }
+    } catch {
+      mostrarToast("Error de conexión al generar el PDF de histórico.");
+    } finally {
+      setDescargandoPdf(false);
     }
   };
 
@@ -229,7 +349,7 @@ export default function AveriasPage() {
           </div>
         </div>
 
-        {/* Pestaña: NUEVA AVERÍA con subida de fotos y presupuesto opcional */}
+        {/* Pestaña: NUEVA AVERÍA con subida y borrado de fotos + presupuesto opcional */}
         {tab === "nueva" && (
           <form
             onSubmit={handleReportar}
@@ -276,7 +396,7 @@ export default function AveriasPage() {
               />
             </div>
 
-            {/* Subida de fotos */}
+            {/* Subida de fotos con botón X para borrar cada miniatura */}
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-primary">
                 Fotos de la avería (recomendado)
@@ -295,12 +415,33 @@ export default function AveriasPage() {
               {fotosPreview.length > 0 && (
                 <div className="flex flex-wrap gap-3 pt-1">
                   {fotosPreview.map((src, idx) => (
-                    <img
-                      key={idx}
-                      src={src}
-                      alt={`Foto avería ${idx + 1}`}
-                      className="w-20 h-20 rounded-xl object-cover border border-outline-variant"
-                    />
+                    <div key={idx} className="relative group">
+                      <button
+                        type="button"
+                        onClick={() => setFotoAmpliada(src)}
+                        className="block rounded-xl overflow-hidden border border-outline-variant"
+                        title="Pulsa para ampliar"
+                      >
+                        <img
+                          src={src}
+                          alt={`Foto avería ${idx + 1}`}
+                          className="w-20 h-20 object-cover"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFotosPreview((prev) =>
+                            prev.filter((_, i) => i !== idx)
+                          )
+                        }
+                        aria-label="Eliminar foto"
+                        title="Eliminar foto"
+                        className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-sm"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}
@@ -342,7 +483,7 @@ export default function AveriasPage() {
               className="btn-press w-full py-3.5 rounded-xl bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container disabled:opacity-60"
             >
               {analizando
-                ? "Analizando con Google Gemini Flash..."
+                ? "Analizando con IA y notificando..."
                 : "Analizar con IA y enviar expediente"}
             </button>
           </form>
@@ -351,19 +492,45 @@ export default function AveriasPage() {
         {/* Pestaña: ACTIVAS o HISTÓRICO */}
         {tab !== "nueva" && (
           <div className="space-y-4">
+            {/* Botón descargar histórico completo en PDF */}
+            {tab === "historico" && viviendaActiva.incidencias.length > 0 && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/40">
+                <div className="text-xs text-on-surface-variant">
+                  <strong className="text-primary block">
+                    Dossier probatorio de averías (PDF)
+                  </strong>
+                  Descarga el histórico completo con fechas, estados,
+                  resoluciones, presupuestos y análisis de la IA.
+                </div>
+                <button
+                  type="button"
+                  disabled={descargandoPdf}
+                  onClick={handleDescargarHistoricoPdf}
+                  className="btn-press shrink-0 px-4 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                >
+                  <FileDown className="w-4 h-4" />
+                  {descargandoPdf
+                    ? "Generando PDF..."
+                    : "Descargar histórico completo en PDF"}
+                </button>
+              </div>
+            )}
+
             {(tab === "activas" ? activas : historico).length === 0 ? (
               <div className="bg-surface-container-lowest rounded-2xl p-8 text-center border border-outline-variant/40 text-sm text-on-surface-variant">
                 No hay expedientes en esta sección.
               </div>
             ) : (
               (tab === "activas" ? activas : historico).map((inc) => {
-                const plazoVencido =
-                  inc.diasRestantesPlazo15 <= 0 &&
-                  inc.estado === "pendiente_aprobacion" &&
-                  inc.responsableIa === "propietario";
+                const plazo = calcularPlazo15Dias(inc);
+                const puedeDescontarPorPlazo =
+                  plazo.vencido15Dias &&
+                  (inc.estado === "pendiente_aprobacion" ||
+                    inc.estado === "aprobada_tecnico");
                 const esperandoConformidad =
                   inc.estado === "aprobada_presupuesto" ||
                   inc.estado === "aprobada_tecnico";
+                const esActiva = tab === "activas";
 
                 return (
                   <article
@@ -385,11 +552,17 @@ export default function AveriasPage() {
                         </h2>
                       </div>
 
-                      {/* Badge estado claro */}
+                      {/* Badge estado claro + contador real de 15 días */}
                       {inc.estado === "resuelta_conforme" && (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Conforme ({inc.conformidadInquilinoFecha})
+                        </span>
+                      )}
+                      {inc.estado === "descuento_aplicado" && (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-900 text-xs font-bold">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Descuento aplicado ({inc.facturaDescuentoEur ?? "—"} €)
                         </span>
                       )}
                       {inc.estado === "denegada" && (
@@ -398,24 +571,28 @@ export default function AveriasPage() {
                           Denegada por casero
                         </span>
                       )}
-                      {inc.estado === "pendiente_aprobacion" && (
+                      {inc.estado === "denegada_no_conforme" && (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 text-red-900 text-xs font-bold">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Denegada Casero · No conforme inquilino
+                          {inc.noConformeInquilinoFecha
+                            ? ` (${inc.noConformeInquilinoFecha})`
+                            : ""}
+                        </span>
+                      )}
+                      {(inc.estado === "pendiente_aprobacion" ||
+                        esperandoConformidad) && (
                         <span
                           className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
-                            plazoVencido
+                            plazo.vencido15Dias
                               ? "bg-red-100 text-red-900"
-                              : "bg-amber-100 text-amber-900"
+                              : inc.estado === "pendiente_aprobacion"
+                              ? "bg-amber-100 text-amber-900"
+                              : "bg-sky-100 text-sky-900"
                           }`}
                         >
                           <Clock className="w-3.5 h-3.5" />
-                          {plazoVencido
-                            ? "Plazo 15d vencido"
-                            : `Pendiente · ${inc.diasRestantesPlazo15}d`}
-                        </span>
-                      )}
-                      {esperandoConformidad && (
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-100 text-sky-900 text-xs font-bold">
-                          <Wrench className="w-3.5 h-3.5" />
-                          Aprobada · Esperando tu conformidad
+                          {plazo.etiquetaContador}
                         </span>
                       )}
                     </div>
@@ -424,16 +601,40 @@ export default function AveriasPage() {
                       {inc.descripcion}
                     </p>
 
-                    {/* Galería de fotos adjuntas */}
+                    {/* Galería de fotos adjuntas: ampliar al pulsar + botón X borrar en activas */}
                     {inc.fotos.length > 0 && (
                       <div className="flex flex-wrap gap-3">
                         {inc.fotos.map((url, idx) => (
-                          <img
-                            key={idx}
-                            src={url}
-                            alt={`Evidencia ${idx + 1}`}
-                            className="w-24 h-20 rounded-xl object-cover border border-outline-variant/60"
-                          />
+                          <div key={idx} className="relative group">
+                            <button
+                              type="button"
+                              onClick={() => setFotoAmpliada(url)}
+                              className="relative block rounded-xl overflow-hidden border border-outline-variant/60 focus:outline-none"
+                              title="Pulsa para ampliar la foto"
+                            >
+                              <img
+                                src={url}
+                                alt={`Evidencia ${idx + 1}`}
+                                className="w-24 h-20 object-cover"
+                              />
+                              <span className="absolute bottom-1 right-1 p-1 rounded-md bg-black/60 text-white">
+                                <ZoomIn className="w-3 h-3" />
+                              </span>
+                            </button>
+                            {esActiva && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  eliminarFotoIncidencia(inc.id, url)
+                                }
+                                aria-label="Eliminar foto de la avería"
+                                title="Eliminar foto"
+                                className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-sm"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         ))}
                       </div>
                     )}
@@ -442,9 +643,17 @@ export default function AveriasPage() {
                     <div className="p-4 rounded-xl bg-surface-container-low text-xs space-y-1.5">
                       <div className="flex items-center gap-1.5 font-bold text-primary">
                         <Scale className="w-4 h-4 text-secondary" />
-                        {inc.articuloLau}
+                        {inc.articuloLau} · Urgencia: {inc.urgencia}
                       </div>
-                      <p className="text-on-surface-variant">{inc.dictamenIa}</p>
+                      <p className="text-on-surface-variant">
+                        {inc.dictamenIa}
+                      </p>
+                      {inc.guiaEmergencia && (
+                        <p className="text-primary">
+                          <strong>Guía de emergencia:</strong>{" "}
+                          {inc.guiaEmergencia}
+                        </p>
+                      )}
                       {inc.busquedaBricolaje && (
                         <a
                           href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
@@ -480,38 +689,44 @@ export default function AveriasPage() {
                       </div>
                     )}
 
+                    {/* Denegada por casero -> opción «Marcar como No conforme inquilino» */}
                     {inc.motivoDenegacion && (
-                      <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-950">
-                        <strong>Motivo de denegación:</strong>{" "}
-                        {inc.motivoDenegacion}
+                      <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-950 space-y-3">
+                        <p>
+                          <strong>Motivo de denegación del propietario:</strong>{" "}
+                          {inc.motivoDenegacion}
+                        </p>
+                        {inc.estado === "denegada" && (
+                          <button
+                            type="button"
+                            onClick={() => marcarNoConformeInquilino(inc.id)}
+                            className="btn-press px-4 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                          >
+                            <AlertTriangle className="w-4 h-4" />
+                            Marcar como No conforme inquilino
+                          </button>
+                        )}
                       </div>
                     )}
 
-                    {/* Simulación plazo 15 días */}
-                    {inc.estado === "pendiente_aprobacion" &&
-                      inc.responsableIa === "propietario" &&
-                      !plazoVencido && (
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => simularVencimiento15Dias(inc.id)}
-                            className="text-[11px] font-semibold text-outline hover:text-primary underline underline-offset-4"
-                          >
-                            Simular +15 días sin respuesta (demo)
-                          </button>
-                        </div>
-                      )}
-
-                    {plazoVencido && (
+                    {/* Desbloqueo real tras 15 días sin respuesta o sin resolución del técnico */}
+                    {puedeDescontarPorPlazo && (
                       <div className="p-4 rounded-xl bg-red-50 border border-red-200 space-y-3">
                         <div className="flex items-center gap-2 text-xs font-bold text-red-900">
                           <AlertTriangle className="w-4 h-4" />
-                          Plazo de 15 días vencido: puedes descontar la factura
+                          Han transcurrido {plazo.diasTranscurridos} días sin
+                          resolución ni acuerdo: puedes adjuntar presupuesto y
+                          descontar de la próxima renta
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-col sm:flex-row gap-2">
                           <input
                             type="number"
-                            value={facturas[inc.id] ?? "145"}
+                            step="0.01"
+                            placeholder="Importe del presupuesto / factura (€)"
+                            value={
+                              facturas[inc.id] ??
+                              String(inc.presupuestoInquilinoEur ?? "")
+                            }
                             onChange={(e) =>
                               setFacturas((prev) => ({
                                 ...prev,
@@ -522,15 +737,23 @@ export default function AveriasPage() {
                           />
                           <button
                             type="button"
-                            onClick={() =>
-                              aplicarDescuentoIncidencia(
-                                inc.id,
-                                Number(facturas[inc.id] ?? 145)
-                              )
-                            }
+                            onClick={() => {
+                              const imp = Number(
+                                facturas[inc.id] ??
+                                  inc.presupuestoInquilinoEur ??
+                                  0
+                              );
+                              if (!imp || imp <= 0) {
+                                mostrarToast(
+                                  "Introduce el importe del presupuesto o factura para descontar."
+                                );
+                                return;
+                              }
+                              void aplicarDescuentoIncidencia(inc.id, imp);
+                            }}
                             className="btn-press px-4 py-2 rounded-lg bg-error text-white text-xs font-bold"
                           >
-                            Descontar de renta
+                            Descontar de la próxima renta
                           </button>
                         </div>
                       </div>
@@ -542,6 +765,45 @@ export default function AveriasPage() {
           </div>
         )}
       </div>
+
+      {/* Lightbox modal ampliado para fotos */}
+      {fotoAmpliada && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setFotoAmpliada(null)}
+        >
+          <div
+            className="relative max-w-4xl w-full max-h-[90vh] flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full flex items-center justify-end gap-2">
+              <a
+                href={fotoAmpliada}
+                download
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Download className="w-4 h-4" />
+                Descargar
+              </a>
+              <button
+                type="button"
+                onClick={() => setFotoAmpliada(null)}
+                className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white"
+                aria-label="Cerrar visor"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={fotoAmpliada}
+              alt="Foto ampliada de la avería"
+              className="max-h-[78vh] w-auto rounded-2xl object-contain shadow-2xl border border-white/20"
+            />
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

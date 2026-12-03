@@ -19,6 +19,7 @@ import {
   type ViviendaContratoDemo,
 } from "@/lib/demo-data";
 import type { ResultadoSolvenciaIntegrada } from "@/lib/inquicheck-engine";
+import { calcularCicloPagoMensual } from "@/lib/impago-legal";
 import { supabase } from "@/lib/supabase";
 
 export interface UsuarioSesion {
@@ -60,6 +61,50 @@ export function formatearDiaPago(diaPagoMes?: number, rangoPagoFin?: number): st
     return `Del día ${inicio} al ${rangoPagoFin}`;
   }
   return `Día ${inicio}`;
+}
+
+export function calcularPlazo15Dias(
+  inc: Pick<
+    IncidenciaDemo,
+    "estado" | "fechaReporteIso" | "fechaTecnicoAsignadoIso" | "diasRestantesPlazo15"
+  >
+): {
+  diasTranscurridos: number;
+  diasRestantes: number;
+  vencido15Dias: boolean;
+  etiquetaContador: string;
+} {
+  const refIso =
+    inc.estado === "aprobada_tecnico" && inc.fechaTecnicoAsignadoIso
+      ? inc.fechaTecnicoAsignadoIso
+      : inc.fechaReporteIso;
+
+  let diasTranscurridos = 0;
+  if (refIso) {
+    const tRef = new Date(refIso).getTime();
+    if (!Number.isNaN(tRef)) {
+      diasTranscurridos = Math.max(
+        0,
+        Math.floor((Date.now() - tRef) / (1000 * 60 * 60 * 24))
+      );
+    }
+  } else {
+    diasTranscurridos = Math.max(0, 15 - (inc.diasRestantesPlazo15 ?? 15));
+  }
+
+  const diasRestantes = Math.max(0, 15 - diasTranscurridos);
+  const vencido15Dias = diasTranscurridos >= 15;
+  const diaActual = Math.min(15, diasTranscurridos + 1);
+  const etiquetaContador = vencido15Dias
+    ? `Plazo de 15 días vencido (${diasTranscurridos} días)`
+    : `Día ${diaActual} de 15 · Faltan ${diasRestantes} días`;
+
+  return {
+    diasTranscurridos,
+    diasRestantes,
+    vencido15Dias,
+    etiquetaContador,
+  };
 }
 
 interface AppContextType {
@@ -190,6 +235,13 @@ interface AppContextType {
   guardarConfigAvisoImpago: (
     contratoId: string,
     datos: { emailsImpagoIaActivos: boolean; plantillaAvisoImpago: string }
+  ) => Promise<{ ok: boolean; mensaje: string }>;
+  recargarPerfil: () => Promise<void>;
+  eliminarFotoIncidencia: (incId: string, fotoUrl: string) => Promise<void>;
+  marcarNoConformeInquilino: (incId: string) => Promise<void>;
+  actualizarEmailsInquilinos: (
+    contratoId: string,
+    emails: string[]
   ) => Promise<{ ok: boolean; mensaje: string }>;
 }
 
@@ -494,50 +546,89 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
           const incs: IncidenciaDemo[] = (
             (c.incidencias as Record<string, unknown>[]) || []
-          ).map((i) => ({
-            id: String(i.id),
-            titulo: String(i.titulo || ""),
-            descripcion: String(i.descripcion || ""),
-            urgencia: (i.urgencia as IncidenciaDemo["urgencia"]) || "media",
-            responsableIa:
-              (i.dictamen_ia_responsable as IncidenciaDemo["responsableIa"]) ||
-              "revisar",
-            articuloLau: String(i.dictamen_ia_articulo || "Art. 21 LAU"),
-            dictamenIa: String(i.dictamen_ia_explicacion || ""),
-            guiaEmergencia: String(i.guia_emergencia || ""),
-            busquedaBricolaje: i.busqueda_bricolaje
-              ? String(i.busqueda_bricolaje)
-              : undefined,
-            fotos: Array.isArray(i.fotos) ? (i.fotos as string[]) : [],
-            presupuestoInquilinoEur: i.presupuesto_inquilino_eur
-              ? Number(i.presupuesto_inquilino_eur)
-              : undefined,
-            notaPresupuestoInquilino: i.nota_presupuesto_inquilino
-              ? String(i.nota_presupuesto_inquilino)
-              : undefined,
-            diasRestantesPlazo15: 15,
-            estado:
+          ).map((i) => {
+            const fechaReporteIso = i.creado_en
+              ? String(i.creado_en)
+              : undefined;
+            const fechaTecnicoAsignadoIso = i.fecha_tecnico_asignado
+              ? String(i.fecha_tecnico_asignado)
+              : undefined;
+            const noConformeFecha = i.no_conforme_inquilino_en
+              ? new Date(String(i.no_conforme_inquilino_en)).toLocaleDateString(
+                  "es-ES",
+                  { day: "2-digit", month: "short", year: "numeric" }
+                )
+              : undefined;
+            const estadoMapeado: IncidenciaDemo["estado"] =
               i.estado === "resuelta"
                 ? "resuelta_conforme"
+                : i.estado === "descuento_aplicado"
+                ? "descuento_aplicado"
                 : i.estado === "en_proceso"
                 ? "aprobada_tecnico"
                 : i.estado === "descartada"
-                ? "denegada"
-                : "pendiente_aprobacion",
-            respuestaPropietario: i.propuesta_propietario
-              ? String(i.propuesta_propietario)
-              : undefined,
-            motivoDenegacion: i.motivo_denegacion
-              ? String(i.motivo_denegacion)
-              : undefined,
-            fechaReporte: i.creado_en
-              ? new Date(String(i.creado_en)).toLocaleDateString("es-ES", {
-                  day: "2-digit",
-                  month: "short",
-                  year: "numeric",
-                })
-              : "Hoy",
-          }));
+                ? noConformeFecha
+                  ? "denegada_no_conforme"
+                  : "denegada"
+                : "pendiente_aprobacion";
+
+            const plazoReal = calcularPlazo15Dias({
+              estado: estadoMapeado,
+              fechaReporteIso,
+              fechaTecnicoAsignadoIso,
+              diasRestantesPlazo15: 15,
+            });
+
+            return {
+              id: String(i.id),
+              titulo: String(i.titulo || ""),
+              descripcion: String(i.descripcion || ""),
+              urgencia: (i.urgencia as IncidenciaDemo["urgencia"]) || "media",
+              responsableIa:
+                (i.dictamen_ia_responsable as IncidenciaDemo["responsableIa"]) ||
+                "revisar",
+              articuloLau: String(i.dictamen_ia_articulo || "Art. 21 LAU"),
+              dictamenIa: String(i.dictamen_ia_explicacion || ""),
+              guiaEmergencia: String(i.guia_emergencia || ""),
+              busquedaBricolaje: i.busqueda_bricolaje
+                ? String(i.busqueda_bricolaje)
+                : undefined,
+              fotos: Array.isArray(i.fotos) ? (i.fotos as string[]) : [],
+              presupuestoInquilinoEur: i.presupuesto_inquilino_eur
+                ? Number(i.presupuesto_inquilino_eur)
+                : undefined,
+              notaPresupuestoInquilino: i.nota_presupuesto_inquilino
+                ? String(i.nota_presupuesto_inquilino)
+                : undefined,
+              diasRestantesPlazo15: plazoReal.diasRestantes,
+              estado: estadoMapeado,
+              respuestaPropietario: i.propuesta_propietario
+                ? String(i.propuesta_propietario)
+                : undefined,
+              motivoDenegacion: i.motivo_denegacion
+                ? String(i.motivo_denegacion)
+                : undefined,
+              facturaDescuentoEur: i.factura_descuento_eur
+                ? Number(i.factura_descuento_eur)
+                : undefined,
+              fechaReporte: i.creado_en
+                ? new Date(String(i.creado_en)).toLocaleDateString("es-ES", {
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric",
+                  })
+                : "Hoy",
+              fechaReporteIso,
+              fechaTecnicoAsignadoIso,
+              conformidadInquilinoFecha: i.conformidad_inquilino_en
+                ? new Date(String(i.conformidad_inquilino_en)).toLocaleDateString(
+                    "es-ES",
+                    { day: "2-digit", month: "short", year: "numeric" }
+                  )
+                : undefined,
+              noConformeInquilinoFecha: noConformeFecha,
+            };
+          });
 
           const rentasTot = movs.filter((m) => m.tipo === "renta");
           const rentasPag = rentasTot.filter((m) => m.estado !== "pendiente");
@@ -546,7 +637,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ? Math.round((rentasPag.length / rentasTot.length) * 100)
               : 100;
 
-          const inquilinoEmail = String(c.email_inquilino_invitado || "");
+          const emailsArrayRaw = Array.isArray(c.emails_inquilinos)
+            ? (c.emails_inquilinos as unknown[])
+                .map((e) => String(e || "").trim().toLowerCase())
+                .filter((e) => e.includes("@"))
+            : [];
+          const emailInvitado = String(c.email_inquilino_invitado || "")
+            .trim()
+            .toLowerCase();
+          const emailsInquilinos = Array.from(
+            new Set([
+              ...emailsArrayRaw,
+              ...(emailInvitado && emailInvitado.includes("@")
+                ? [emailInvitado]
+                : []),
+            ])
+          );
+          const inquilinoEmail = emailsInquilinos[0] || "";
           const inquilinoNombre =
             rolReal === "inquilino"
               ? perfil?.nombre_completo || "Inquilino"
@@ -588,6 +695,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ),
             numeroDepositoFianza: "Pendiente de adjuntar",
             resguardoFianzaVerificado: Boolean(c.resguardo_fianza_verificado),
+            propietarioId: c.propietario_id ? String(c.propietario_id) : undefined,
             propietarioNombre:
               rolReal === "propietario"
                 ? perfil?.nombre_completo || "Propietario"
@@ -628,15 +736,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               : undefined,
             inquilinoNombre,
             inquilinoEmail,
-            inquilinos: inquilinoEmail
-              ? [
-                  {
-                    nombre: inquilinoNombre,
-                    email: inquilinoEmail,
-                    rol: "titular",
-                  },
-                ]
-              : [],
+            emailsInquilinos,
+            inquilinos: emailsInquilinos.map((em, idx) => ({
+              nombre:
+                idx === 0 && rolReal === "inquilino"
+                  ? perfil?.nombre_completo || em.split("@")[0]
+                  : em.split("@")[0],
+              email: em,
+              rol: idx === 0 ? "titular" : "cotitular",
+            })),
             propietarios: [
               {
                 nombre:
@@ -882,13 +990,55 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const cerrarSesion = useCallback(async () => {
-    if (supabase) await supabase.auth.signOut();
+    try {
+      if (supabase) {
+        await Promise.race([
+          supabase.auth.signOut({ scope: "local" }),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
+    } catch {
+      // No bloquear nunca el cierre de sesión local
+    }
+    try {
+      if (typeof window !== "undefined") {
+        // Limpiar claves de sesión propias manteniendo tyh_twa si está en Android TWA
+        const esTwa = window.sessionStorage.getItem("tyh_twa");
+        window.sessionStorage.clear();
+        if (esTwa === "1") {
+          window.sessionStorage.setItem("tyh_twa", "1");
+        }
+        Object.keys(window.localStorage).forEach((k) => {
+          if (k.startsWith("sb-") || k.startsWith("tyh_")) {
+            window.localStorage.removeItem(k);
+          }
+        });
+      }
+    } catch {
+      // Ignorar errores de almacenamiento privado
+    }
     setUsuario(null);
     setViviendas([]);
     setViviendaActivaId("");
     setNotificaciones([]);
     setComunicaciones([]);
   }, []);
+
+  const recargarPerfil = useCallback(async () => {
+    if (!supabase) return;
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.user) {
+        await cargarDatosRealesSupabase(
+          data.session.user.id,
+          data.session.user.email || "",
+          data.session.user.user_metadata || {}
+        );
+      }
+    } catch {
+      // Silencioso
+    }
+  }, [cargarDatosRealesSupabase]);
 
   const eliminarCuenta = async (): Promise<{ ok: boolean; error?: string }> => {
     if (!usuario) return { ok: false, error: "No hay sesión activa." };
@@ -1085,6 +1235,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   ) => {
     if (!viviendaActiva) return;
     let id = `inc-${Date.now()}`;
+    const ahoraIso = new Date().toISOString();
+
     if (usuario && !usuario.esDemo && supabase && usuario.id) {
       const { data } = await supabase
         .from("incidencias")
@@ -1107,7 +1259,70 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .select("id")
         .single();
       if (data?.id) id = data.id;
+
+      // Notificación in-app + email formal a los propietarios de la vivienda
+      try {
+        const propietarioIds = new Set<string>();
+        if (viviendaActiva.propietarioId) {
+          propietarioIds.add(viviendaActiva.propietarioId);
+        }
+        if (viviendaActiva.viviendaId) {
+          const { data: coprops } = await supabase
+            .from("vivienda_propietarios")
+            .select("usuario_id")
+            .eq("vivienda_id", viviendaActiva.viviendaId);
+          for (const cp of coprops || []) {
+            if (cp.usuario_id) propietarioIds.add(String(cp.usuario_id));
+          }
+        }
+        const idsArray = Array.from(propietarioIds).filter(
+          (pid) => pid !== usuario.id
+        );
+        if (idsArray.length > 0) {
+          await supabase.from("notificaciones").insert(
+            idsArray.map((pid) => ({
+              usuario_id: pid,
+              vivienda_id: viviendaActiva.viviendaId || null,
+              tipo: "incidencia",
+              titulo: `Nueva avería en ${viviendaActiva.alias}: ${inc.titulo}`,
+              mensaje: `Dictamen IA (${inc.articuloLau}, responsable: ${inc.responsableIa}): ${inc.dictamenIa}`,
+              enlace: "/propietario",
+            }))
+          );
+
+          // Buscar emails de propietarios para avisar por correo
+          const { data: perfProps } = await supabase
+            .from("perfiles")
+            .select("email")
+            .in("id", idsArray);
+          const emailsProp = (perfProps || [])
+            .map((p: { email?: string | null }) => String(p.email || "").trim())
+            .filter((em: string) => em.includes("@"));
+          if (
+            emailsProp.length === 0 &&
+            viviendaActiva.propietarioEmail &&
+            viviendaActiva.propietarioEmail.includes("@")
+          ) {
+            emailsProp.push(viviendaActiva.propietarioEmail);
+          }
+
+          if (emailsProp.length > 0) {
+            await fetch("/api/email/send", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                to: emailsProp,
+                subject: `Nueva avería reportada en ${viviendaActiva.alias}: ${inc.titulo}`,
+                text: `Hola,\n\nTu inquilino (${usuario.nombre}) ha reportado una nueva avería en ${viviendaActiva.direccion}.\n\n- Incidencia: ${inc.titulo}\n- Descripción: ${inc.descripcion}\n- Urgencia: ${inc.urgencia}\n- Análisis IA (${inc.articuloLau}): Responsable estimado: ${inc.responsableIa}\n- Dictamen IA: ${inc.dictamenIa}\n- Guía de emergencia: ${inc.guiaEmergencia}\n\nAccede a tu Panel de Propietario en Techo y Hecho para aprobar presupuesto, enviar técnico o responder dentro del plazo de 15 días.`,
+              }),
+            });
+          }
+        }
+      } catch {
+        // Notificación/email no bloqueantes
+      }
     }
+
     const nueva: IncidenciaDemo = {
       ...inc,
       id,
@@ -1116,6 +1331,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         month: "short",
         year: "numeric",
       }),
+      fechaReporteIso: ahoraIso,
       diasRestantesPlazo15: 15,
       estado: "pendiente_aprobacion",
     };
@@ -1123,6 +1339,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...v,
       incidencias: [nueva, ...v.incidencias],
     }));
+    mostrarToast("Avería registrada y notificada al propietario.");
   };
 
   const aprobarPresupuestoInquilino = async (incId: string, nota?: string) => {
@@ -1147,20 +1364,86 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const aprobarEnviarTecnico = async (incId: string, propuesta: string) => {
+    const ahoraIso = new Date().toISOString();
+    if (usuario && !usuario.esDemo && supabase) {
+      const { error } = await supabase
+        .from("incidencias")
+        .update({
+          estado: "en_proceso",
+          propuesta_propietario: propuesta,
+          fecha_tecnico_asignado: ahoraIso,
+        })
+        .eq("id", incId);
+      if (error) {
+        await supabase
+          .from("incidencias")
+          .update({ estado: "en_proceso", propuesta_propietario: propuesta })
+          .eq("id", incId);
+      }
+    }
+    actualizarVivienda((v) => ({
+      ...v,
+      incidencias: v.incidencias.map((i) =>
+        i.id === incId
+          ? {
+              ...i,
+              estado: "aprobada_tecnico",
+              respuestaPropietario: propuesta,
+              fechaTecnicoAsignadoIso: ahoraIso,
+            }
+          : i
+      ),
+    }));
+  };
+
+  const eliminarFotoIncidencia = async (incId: string, fotoUrl: string) => {
+    const actual = viviendaActiva?.incidencias.find((i) => i.id === incId);
+    if (!actual) return;
+    const nuevasFotos = actual.fotos.filter((u) => u !== fotoUrl);
     if (usuario && !usuario.esDemo && supabase) {
       await supabase
         .from("incidencias")
-        .update({ estado: "en_proceso", propuesta_propietario: propuesta })
+        .update({ fotos: nuevasFotos })
+        .eq("id", incId);
+    }
+    actualizarVivienda((v) => ({
+      ...v,
+      incidencias: v.incidencias.map((i) =>
+        i.id === incId ? { ...i, fotos: nuevasFotos } : i
+      ),
+    }));
+    mostrarToast("Foto eliminada de la avería.");
+  };
+
+  const marcarNoConformeInquilino = async (incId: string) => {
+    const ahoraIso = new Date().toISOString();
+    const hoy = new Date().toLocaleDateString("es-ES", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+    if (usuario && !usuario.esDemo && supabase) {
+      await supabase
+        .from("incidencias")
+        .update({
+          estado: "descartada",
+          no_conforme_inquilino_en: ahoraIso,
+        })
         .eq("id", incId);
     }
     actualizarVivienda((v) => ({
       ...v,
       incidencias: v.incidencias.map((i) =>
         i.id === incId
-          ? { ...i, estado: "aprobada_tecnico", respuestaPropietario: propuesta }
+          ? {
+              ...i,
+              estado: "denegada_no_conforme",
+              noConformeInquilinoFecha: hoy,
+            }
           : i
       ),
     }));
+    mostrarToast("Archivada en histórico como «Denegada Casero · No conforme inquilino».");
   };
 
   const denegarIncidenciaPropietario = async (incId: string, motivo: string) => {
@@ -1796,6 +2079,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let contratoId = `viv-${Date.now()}`;
     let viviendaId = contratoId;
 
+    const fechaRefInicio = fechaInicio
+      ? new Date(`${fechaInicio.slice(0, 10)}T12:00:00Z`)
+      : new Date();
+    const cicloInicio = calcularCicloPagoMensual({
+      diaPagoMes,
+      rangoPagoFin,
+      fechaReferencia: Number.isNaN(fechaRefInicio.getTime())
+        ? new Date()
+        : fechaRefInicio,
+    });
+    const emailsIniciales = emailInquilino?.trim()
+      ? [emailInquilino.trim().toLowerCase()]
+      : [];
+    let primerMovId = `mov-init-${Date.now()}`;
+
     if (usuario && !usuario.esDemo && supabase && usuario.id) {
       const { data: viv } = await supabase
         .from("viviendas")
@@ -1817,7 +2115,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .insert({
             vivienda_id: viv.id,
             propietario_id: usuario.id,
-            email_inquilino_invitado: emailInquilino || null,
+            email_inquilino_invitado: emailsIniciales[0] || null,
             codigo_vinculacion: codigo,
             tipo_contrato: "habitual",
             fecha_inicio: fechaInicio,
@@ -1829,17 +2127,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .single();
         if (cont?.id) {
           contratoId = cont.id;
-          // Intentar guardar día de pago si la columna existe
+          // Guardar día de pago y emails_inquilinos
           try {
             await supabase
               .from("contratos")
               .update({
                 dia_pago_mes: diaPagoMes,
                 rango_pago_fin: rangoPagoFin ?? null,
+                emails_inquilinos: emailsIniciales,
               })
               .eq("id", cont.id);
           } catch {
-            // Columna opcional
+            // Columnas opcionales
+          }
+
+          // Generar inmediatamente el primer recibo de renta pendiente del mes de inicio del contrato
+          try {
+            const { data: movCreado } = await supabase
+              .from("movimientos")
+              .insert({
+                contrato_id: cont.id,
+                tipo: "renta",
+                concepto: `Mensualidad ${cicloInicio.periodoMesLabel}`,
+                periodo_mes: cicloInicio.periodoMesLabel,
+                importe_total_eur: rentaBaseEur,
+                estado_pago: "pendiente",
+                mes_referencia: cicloInicio.mesReferencia,
+                fecha_limite_pago: cicloInicio.fechaLimitePago,
+              })
+              .select("id")
+              .single();
+            if (movCreado?.id) primerMovId = String(movCreado.id);
+          } catch {
+            // Fallback sin columnas opcionales
           }
         }
       }
@@ -1849,6 +2169,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...VIVIENDAS_DEMO[0],
       id: contratoId,
       viviendaId,
+      propietarioId: usuario?.id,
       codigoVinculacion: codigo,
       codigoCopropietario: codigoCoprop,
       alias: direccion,
@@ -1862,22 +2183,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       rentaBaseEur,
       diaPagoMes,
       rangoPagoFin,
+      averiasHabilitadas: true,
+      emailsImpagoIaActivos: true,
       fianzaEur: rentaBaseEur,
       propietarioNombre: usuario?.nombre || "Propietario",
       propietarioEmail: usuario?.email || "",
-      inquilinoNombre: emailInquilino
-        ? emailInquilino.split("@")[0]
+      inquilinoNombre: emailsIniciales[0]
+        ? emailsIniciales[0].split("@")[0]
         : "Pendiente de vincular",
-      inquilinoEmail: emailInquilino || "",
-      inquilinos: emailInquilino
-        ? [
-            {
-              nombre: emailInquilino.split("@")[0],
-              email: emailInquilino,
-              rol: "titular",
-            },
-          ]
-        : [],
+      inquilinoEmail: emailsIniciales[0] || "",
+      emailsInquilinos: emailsIniciales,
+      inquilinos: emailsIniciales.map((em) => ({
+        nombre: em.split("@")[0],
+        email: em,
+        rol: "titular",
+      })),
       propietarios: [
         {
           nombre: usuario?.nombre || "Propietario",
@@ -1889,13 +2209,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       comunicaciones: [],
       movimientos: [
         {
-          id: `mov-init-${Date.now()}`,
+          id: primerMovId,
           tipo: "renta",
-          concepto: "Primera mensualidad contractual",
-          periodoMes: "Mes 1",
+          concepto: `Mensualidad ${cicloInicio.periodoMesLabel}`,
+          periodoMes: cicloInicio.periodoMesLabel,
           importeEur: rentaBaseEur,
           estado: "pendiente",
           fechaVencimiento: formatearDiaPago(diaPagoMes, rangoPagoFin),
+          mesReferencia: cicloInicio.mesReferencia,
+          fechaLimitePago: cicloInicio.fechaLimitePago,
         },
       ],
       incidencias: [],
@@ -2147,6 +2469,61 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return { ok: true, mensaje: msg };
   };
 
+  const actualizarEmailsInquilinos = async (
+    contratoId: string,
+    emails: string[]
+  ): Promise<{ ok: boolean; mensaje: string }> => {
+    const limpios = Array.from(
+      new Set(
+        emails
+          .map((e) => e.trim().toLowerCase())
+          .filter((e) => e.includes("@") && e.includes("."))
+      )
+    );
+
+    if (usuario && !usuario.esDemo && supabase) {
+      const { error } = await supabase
+        .from("contratos")
+        .update({
+          emails_inquilinos: limpios,
+          email_inquilino_invitado: limpios[0] || null,
+        })
+        .eq("id", contratoId);
+      if (error) {
+        await supabase
+          .from("contratos")
+          .update({ email_inquilino_invitado: limpios[0] || null })
+          .eq("id", contratoId);
+      }
+    }
+
+    setViviendas((prev) =>
+      prev.map((v) =>
+        v.id === contratoId
+          ? {
+              ...v,
+              inquilinoEmail: limpios[0] || "",
+              emailsInquilinos: limpios,
+              inquilinos: limpios.map((em, idx) => ({
+                nombre:
+                  v.inquilinos?.find((i) => i.email.toLowerCase() === em)
+                    ?.nombre || em.split("@")[0],
+                email: em,
+                rol: idx === 0 ? "titular" : "cotitular",
+              })),
+            }
+          : v
+      )
+    );
+
+    const msg =
+      limpios.length > 0
+        ? `Emails de inquilinos actualizados (${limpios.length}).`
+        : "Lista de emails de inquilinos vaciada.";
+    mostrarToast(msg);
+    return { ok: true, mensaje: msg };
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -2166,6 +2543,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         iniciarSesionSupabase,
         registrarSupabase,
         cerrarSesion,
+        recargarPerfil,
         eliminarCuenta,
         marcarMovimientoPagado,
         verificarMovimientoPropietario,
@@ -2177,6 +2555,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         darConformidadInquilino,
         simularVencimiento15Dias,
         aplicarDescuentoIncidencia,
+        eliminarFotoIncidencia,
+        marcarNoConformeInquilino,
         agregarFotoEstadoInicial,
         validarEstadoInicialInquilino,
         subirDocumentoContrato,
@@ -2193,6 +2573,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         invitarParticipanteEmail,
         toggleAveriasVivienda,
         guardarConfigAvisoImpago,
+        actualizarEmailsInquilinos,
       }}
     >
       {children}

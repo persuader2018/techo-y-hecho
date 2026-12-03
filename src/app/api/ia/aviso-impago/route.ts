@@ -42,13 +42,16 @@ export async function POST(request: Request) {
       });
     }
 
-    const tono = body.tono === "formal" ? "formal y firme pero respetuoso" : "cordial, educado y conciliador";
+    const tono =
+      body.tono === "formal"
+        ? "formal y firme pero respetuoso"
+        : "cordial, respetuoso y conciliador";
     const importeLabel =
       datos.importeEur > 0
         ? `${datos.importeEur.toFixed(2).replace(".", ",")} €`
         : "{{importe}}";
 
-    const prompt = `Redacta un correo electrónico en español de España para recordar amablemente a un inquilino el pago vencido de la mensualidad de alquiler.
+    const prompt = `Redacta un correo electrónico en español de España para recordar de forma cordial y respetuosa a un inquilino el pago vencido de la mensualidad de alquiler.
 Requisitos obligatorios:
 - Tono: ${tono}.
 - Rigor legal: menciona brevemente el Art. 17 y el Art. 27.2.a) de la Ley de Arrendamientos Urbanos (LAU) vigente en España, sin resultar amenazante.
@@ -63,7 +66,7 @@ Requisitos obligatorios:
 
 Responde ÚNICAMENTE en JSON válido:
 {
-  "asunto": "Asunto breve y educado del correo",
+  "asunto": "Asunto breve y cordial del correo",
   "texto": "Cuerpo completo del correo en texto plano con saltos de línea (\\n)"
 }`;
 

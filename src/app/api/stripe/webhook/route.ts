@@ -5,7 +5,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
 export async function POST(request: Request) {
   const stripe = getStripeClient();
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
 
   if (!stripe || !webhookSecret) {
     return NextResponse.json(
@@ -45,7 +45,11 @@ export async function POST(request: Request) {
     switch (event.type) {
       case "checkout.session.completed": {
         const session = event.data.object as Stripe.Checkout.Session;
-        const userId = session.client_reference_id || session.metadata?.userId || null;
+        const userId =
+          session.client_reference_id ||
+          session.metadata?.userId ||
+          session.metadata?.user_id ||
+          null;
         const customerId =
           typeof session.customer === "string"
             ? session.customer
@@ -55,34 +59,30 @@ export async function POST(request: Request) {
             ? session.subscription
             : session.subscription?.id ?? null;
 
+        const updatePayload = {
+          es_pro: true,
+          stripe_customer_id: customerId,
+          stripe_subscription_id: subscriptionId,
+          stripe_subscription_status: "active",
+        };
+
         if (userId) {
-          await admin
-            .from("perfiles")
-            .update({
-              es_pro: true,
-              stripe_customer_id: customerId,
-              stripe_subscription_id: subscriptionId,
-              stripe_subscription_status: "active",
-            })
-            .eq("id", userId);
+          await admin.from("perfiles").update(updatePayload).eq("id", userId);
         } else if (customerId) {
           await admin
             .from("perfiles")
-            .update({
-              es_pro: true,
-              stripe_subscription_id: subscriptionId,
-              stripe_subscription_status: "active",
-            })
+            .update(updatePayload)
             .eq("stripe_customer_id", customerId);
         }
         break;
       }
 
+      case "customer.subscription.created":
       case "customer.subscription.updated": {
         const sub = event.data.object as Stripe.Subscription;
         const customerId =
           typeof sub.customer === "string" ? sub.customer : sub.customer?.id ?? null;
-        const userId = sub.metadata?.userId || null;
+        const userId = sub.metadata?.userId || sub.metadata?.user_id || null;
         const esPro = sub.status === "active" || sub.status === "trialing";
 
         const updatePayload = {
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
         const sub = event.data.object as Stripe.Subscription;
         const customerId =
           typeof sub.customer === "string" ? sub.customer : sub.customer?.id ?? null;
-        const userId = sub.metadata?.userId || null;
+        const userId = sub.metadata?.userId || sub.metadata?.user_id || null;
 
         const updatePayload = {
           es_pro: false,
@@ -135,11 +135,24 @@ export async function POST(request: Request) {
         break;
       }
 
+      case "invoice.payment_failed": {
+        const invoice = event.data.object as Stripe.Invoice;
+        const subRef = invoice.parent?.subscription_details?.subscription;
+        const subscriptionId = typeof subRef === "string" ? subRef : subRef?.id;
+        if (subscriptionId) {
+          await admin
+            .from("perfiles")
+            .update({ stripe_subscription_status: "past_due" })
+            .eq("stripe_subscription_id", subscriptionId);
+        }
+        break;
+      }
+
       default:
         break;
     }
 
-    return NextResponse.json({ received: true });
+    return NextResponse.json({ received: true, synced: true });
   } catch (error) {
     console.error("[Stripe Webhook] Error procesando evento:", error);
     return NextResponse.json(

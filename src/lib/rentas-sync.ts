@@ -12,13 +12,18 @@ interface ContratoSyncRow {
   propietario_id: string;
   inquilino_id: string | null;
   email_inquilino_invitado: string | null;
+  emails_inquilinos?: string[] | null;
+  fecha_inicio: string | null;
   renta_mensual_eur: number;
   dia_pago_mes: number | null;
   rango_pago_fin: number | null;
   plantilla_aviso_impago: string | null;
   emails_impago_ia_activos: boolean | null;
   estado: string;
-  viviendas?: { alias?: string; direccion?: string } | { alias?: string; direccion?: string }[] | null;
+  viviendas?:
+    | { alias?: string; direccion?: string }
+    | { alias?: string; direccion?: string }[]
+    | null;
 }
 
 export interface RentasSyncResult {
@@ -119,10 +124,17 @@ async function enviarEmailImpagoResend(params: {
   }
 }
 
+function parseFechaInicioUtc(fechaInicio?: string | null): Date | null {
+  if (!fechaInicio) return null;
+  const limpia = fechaInicio.slice(0, 10);
+  const parts = limpia.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+  return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+}
+
 /**
- * Sincroniza la mensualidad del mes actual y los avisos de vencimiento/impago.
- * - Si se pasa `userId`, solo procesa contratos activos donde participe ese usuario.
- * - Si no se pasa `userId` (cron diario), procesa todos los contratos activos.
+ * Sincroniza la mensualidad inicial (mes de firma), la mensualidad del mes actual (día 1)
+ * y los avisos de vencimiento/impago (auto-rellenando nombres y emails de todos los inquilinos).
  */
 export async function sincronizarRentasMensuales(
   admin: SupabaseClient,
@@ -131,6 +143,9 @@ export async function sincronizarRentasMensuales(
   const ahora = options?.fechaReferencia ?? new Date();
   const ahoraIso = ahora.toISOString();
   const cicloBase = calcularCicloPagoMensual({ fechaReferencia: ahora });
+
+  const selectColumns =
+    "id, vivienda_id, propietario_id, inquilino_id, email_inquilino_invitado, emails_inquilinos, fecha_inicio, renta_mensual_eur, dia_pago_mes, rango_pago_fin, plantilla_aviso_impago, emails_impago_ia_activos, estado, viviendas(alias, direccion)";
 
   let contratos: ContratoSyncRow[] = [];
 
@@ -163,9 +178,7 @@ export async function sincronizarRentasMensuales(
 
     const { data } = await admin
       .from("contratos")
-      .select(
-        "id, vivienda_id, propietario_id, inquilino_id, email_inquilino_invitado, renta_mensual_eur, dia_pago_mes, rango_pago_fin, plantilla_aviso_impago, emails_impago_ia_activos, estado, viviendas(alias, direccion)"
-      )
+      .select(selectColumns)
       .eq("estado", "activo")
       .or(filtros.join(","));
 
@@ -173,9 +186,7 @@ export async function sincronizarRentasMensuales(
   } else {
     const { data } = await admin
       .from("contratos")
-      .select(
-        "id, vivienda_id, propietario_id, inquilino_id, email_inquilino_invitado, renta_mensual_eur, dia_pago_mes, rango_pago_fin, plantilla_aviso_impago, emails_impago_ia_activos, estado, viviendas(alias, direccion)"
-      )
+      .select(selectColumns)
       .eq("estado", "activo");
 
     contratos = (data || []) as ContratoSyncRow[];
@@ -198,7 +209,7 @@ export async function sincronizarRentasMensuales(
       : contrato.viviendas;
     const direccionVivienda = vivObj?.direccion || vivObj?.alias || "tu vivienda";
 
-    // Obtener inquilinos vinculados
+    // Obtener inquilinos vinculados (IDs, nombres y emails)
     const { data: inqRows } = await admin
       .from("contrato_inquilinos")
       .select("usuario_id, email_notificaciones, recibir_emails")
@@ -213,10 +224,67 @@ export async function sincronizarRentasMensuales(
       )
     );
 
-    // Buscar movimiento de renta del mes actual
+    let nombresInquilinos: string[] = [];
+    if (inquilinoIds.length > 0) {
+      const { data: perfilesInq } = await admin
+        .from("perfiles")
+        .select("nombre_completo, email")
+        .in("id", inquilinoIds);
+      nombresInquilinos = (perfilesInq || [])
+        .map((p) => String(p.nombre_completo || "").trim())
+        .filter(Boolean);
+    }
+
+    // 0. Asegurar que exista el primer recibo del mes de firma/inicio del contrato
+    const fechaInicioDate = parseFechaInicioUtc(contrato.fecha_inicio);
+    if (fechaInicioDate) {
+      const cicloInicio = calcularCicloPagoMensual({
+        diaPagoMes: contrato.dia_pago_mes,
+        rangoPagoFin: contrato.rango_pago_fin,
+        fechaReferencia: fechaInicioDate,
+      });
+
+      if (cicloInicio.mesReferencia <= ciclo.mesReferencia) {
+        const { data: existenteInicio } = await admin
+          .from("movimientos")
+          .select("id")
+          .eq("contrato_id", contrato.id)
+          .eq("tipo", "renta")
+          .eq("mes_referencia", cicloInicio.mesReferencia)
+          .maybeSingle();
+
+        if (!existenteInicio) {
+          const { data: insInicio, error: errInicio } = await admin
+            .from("movimientos")
+            .insert({
+              contrato_id: contrato.id,
+              tipo: "renta",
+              concepto: `Mensualidad de renta — ${cicloInicio.periodoMesLabel}`,
+              periodo_mes: `${cicloInicio.mesReferencia}-01`,
+              mes_referencia: cicloInicio.mesReferencia,
+              fecha_limite_pago: cicloInicio.fechaLimitePago,
+              importe_total_eur: Number(contrato.renta_mensual_eur || 0),
+              porcentaje_inquilino: 100,
+              pagado_por_inquilino: false,
+              estado_pago: "pendiente",
+              aviso_mensual_enviado_en: ahoraIso,
+            })
+            .select("id")
+            .maybeSingle();
+
+          if (!errInicio && insInicio) {
+            recibosCreados += 1;
+          }
+        }
+      }
+    }
+
+    // 1. Buscar o crear movimiento de renta del mes actual (día 1 o día configurado)
     const { data: existente } = await admin
       .from("movimientos")
-      .select("id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur")
+      .select(
+        "id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur"
+      )
       .eq("contrato_id", contrato.id)
       .eq("tipo", "renta")
       .eq("mes_referencia", ciclo.mesReferencia)
@@ -224,7 +292,6 @@ export async function sincronizarRentasMensuales(
 
     let movActual = existente;
 
-    // 1. Generar recibo mensual pendiente el día 1 (o día inicio configurado)
     if (!movActual && ciclo.debeGenerarseHoy) {
       const { data: insertado, error: insertError } = await admin
         .from("movimientos")
@@ -241,7 +308,9 @@ export async function sincronizarRentasMensuales(
           estado_pago: "pendiente",
           aviso_mensual_enviado_en: ahoraIso,
         })
-        .select("id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur")
+        .select(
+          "id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur"
+        )
         .maybeSingle();
 
       if (!insertError && insertado) {
@@ -275,14 +344,13 @@ export async function sincronizarRentasMensuales(
       }
     }
 
-    // 2. Comprobar vencimiento (estado rojo + aviso legal + email PRO)
+    // 2. Comprobar vencimiento (estado rojo + aviso legal + email PRO auto-rellenado)
     if (movActual && movActual.estado_pago === "pendiente" && ciclo.estaVencidoHoy) {
       vencidosIds.push(String(movActual.id));
 
       if (!movActual.aviso_vencido_enviado_en) {
         avisosVencidosGenerados += 1;
 
-        // Notificación interna en la app para inquilino(s) y propietario
         const notifVencidoRows = [
           ...inquilinoIds.map((uid) => ({
             usuario_id: uid,
@@ -310,7 +378,6 @@ export async function sincronizarRentasMensuales(
           tipo: "aviso_legal",
         });
 
-        // Si el propietario es PRO y tiene activo emails_impago_ia_activos, enviar email vía Resend
         const { data: propPerfil } = await admin
           .from("perfiles")
           .select("es_pro, nombre_completo")
@@ -327,6 +394,9 @@ export async function sincronizarRentasMensuales(
                 ...(inqRows || [])
                   .filter((r) => r.recibir_emails !== false && r.email_notificaciones)
                   .map((r) => String(r.email_notificaciones).trim()),
+                ...(Array.isArray(contrato.emails_inquilinos)
+                  ? contrato.emails_inquilinos.map((e) => String(e).trim())
+                  : []),
                 ...(contrato.email_inquilino_invitado
                   ? [String(contrato.email_inquilino_invitado).trim()]
                   : []),
@@ -335,10 +405,15 @@ export async function sincronizarRentasMensuales(
           );
 
           if (emailsDestino.length > 0) {
+            const nombreDestinatario =
+              nombresInquilinos.length > 0
+                ? nombresInquilinos.join(", ")
+                : emailsDestino.map((e) => e.split("@")[0]).join(", ");
+
             const cuerpoAviso = renderizarAvisoImpago(
               contrato.plantilla_aviso_impago || AVISO_IMPAGO_ESTANDAR_LAU,
               {
-                inquilinoNombre: "inquilino/a",
+                inquilinoNombre: nombreDestinatario,
                 propietarioNombre: propPerfil?.nombre_completo || "La propiedad",
                 viviendaDireccion: direccionVivienda,
                 periodoMes: ciclo.periodoMesLabel,
@@ -360,7 +435,6 @@ export async function sincronizarRentasMensuales(
               emailsImpagoEnviados += 1;
             }
 
-            // Registrar en comunicaciones oficiales del contrato
             await admin.from("comunicaciones").insert({
               contrato_id: contrato.id,
               vivienda_id: contrato.vivienda_id,
@@ -374,7 +448,6 @@ export async function sincronizarRentasMensuales(
           }
         }
 
-        // Marcar aviso_vencido_enviado_en para no duplicar envíos
         await admin
           .from("movimientos")
           .update({ aviso_vencido_enviado_en: ahoraIso })

@@ -165,11 +165,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </nav>
           )}
 
-          {/* Esquina superior derecha: Botón unificado de Cuenta y Notificaciones */}
+          {/* Esquina superior derecha: Botón unificado de Cuenta y Notificaciones (siempre accesible si hay sesión) */}
           <div className="flex items-center gap-2">
-            {usuario && !esPublica ? (
+            {usuario ? (
               <>
-                {usuario.rol === "propietario" && usuario.esDemo && (
+                {usuario.rol === "propietario" && usuario.esDemo && !esPublica && (
                   <button
                     type="button"
                     onClick={alternarDemoPro}
