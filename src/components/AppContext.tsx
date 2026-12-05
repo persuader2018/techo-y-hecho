@@ -249,6 +249,11 @@ interface AppContextType {
     contratoId: string,
     emails: string[]
   ) => Promise<{ ok: boolean; mensaje: string }>;
+  editarPagosPuntualesPasaporte: (
+    contratoId: string,
+    pagosPuntuales: number | null,
+    totalPagos: number | null
+  ) => Promise<{ ok: boolean; mensaje: string }>;
 }
 
 const AppContext = createContext<AppContextType | null>(null);
@@ -641,9 +646,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             (m) => m.tipo === "renta" && !m.esHistoricoInicial
           );
           const rentasPag = rentasTot.filter((m) => m.estado !== "pendiente");
+          const pasaportePuntuales =
+            c.pasaporte_pagos_puntuales !== null &&
+            c.pasaporte_pagos_puntuales !== undefined
+              ? Number(c.pasaporte_pagos_puntuales)
+              : null;
+          const pasaporteTotal =
+            c.pasaporte_total_pagos !== null &&
+            c.pasaporte_total_pagos !== undefined
+              ? Number(c.pasaporte_total_pagos)
+              : null;
+          const totalParaCert =
+            pasaportePuntuales !== null && pasaporteTotal !== null
+              ? pasaporteTotal
+              : rentasTot.length;
+          const pagParaCert =
+            pasaportePuntuales !== null && pasaporteTotal !== null
+              ? pasaportePuntuales
+              : rentasPag.length;
           const pct =
-            rentasTot.length > 0
-              ? Math.round((rentasPag.length / rentasTot.length) * 100)
+            totalParaCert > 0
+              ? Math.round((pagParaCert / totalParaCert) * 100)
               : 100;
 
           const emailsArrayRaw = Array.isArray(c.emails_inquilinos)
@@ -732,6 +755,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             mesEfectoRenta: c.mes_efecto_renta
               ? String(c.mes_efecto_renta)
               : undefined,
+            pasaportePagosPuntuales: pasaportePuntuales,
+            pasaporteTotalPagos: pasaporteTotal,
             estadoInicialValidadoInquilino: Boolean(
               c.estado_inicial_validado_inquilino
             ),
@@ -785,11 +810,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               puntuacion: perfil?.indice_confianza || 100,
               pagosPuntualesPct: pct,
               horasRespuestaMedia: 12,
-              mesesVerificados: rentasPag.length,
+              mesesVerificados: pagParaCert,
               enlaceInquicheck: "",
               selloVerificacion:
-                rentasPag.length > 0
-                  ? `${rentasPag.length} de ${rentasTot.length} mensualidades verificadas`
+                pagParaCert > 0 || totalParaCert > 0
+                  ? `${pagParaCert} de ${totalParaCert} mensualidades verificadas`
                   : "Cuenta nueva verificada · Historial en construcción",
             },
             certificadoCasero: {
@@ -2697,6 +2722,88 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return { ok: true, mensaje: msg };
   };
 
+  const editarPagosPuntualesPasaporte = async (
+    contratoId: string,
+    pagosPuntuales: number | null,
+    totalPagos: number | null
+  ): Promise<{ ok: boolean; mensaje: string }> => {
+    const esRestablecer = pagosPuntuales === null || totalPagos === null;
+    if (!esRestablecer) {
+      if (
+        !Number.isInteger(pagosPuntuales) ||
+        !Number.isInteger(totalPagos) ||
+        pagosPuntuales < 0 ||
+        totalPagos < 0 ||
+        pagosPuntuales > totalPagos
+      ) {
+        return {
+          ok: false,
+          mensaje:
+            "Los pagos puntuales deben ser un número entero entre 0 y el total de meses.",
+        };
+      }
+    }
+
+    const puntualesDb = esRestablecer ? null : pagosPuntuales;
+    const totalDb = esRestablecer ? null : totalPagos;
+
+    if (supabase && usuario && !usuario.esDemo) {
+      const { error } = await supabase
+        .from("contratos")
+        .update({
+          pasaporte_pagos_puntuales: puntualesDb,
+          pasaporte_total_pagos: totalDb,
+        })
+        .eq("id", contratoId);
+
+      if (error) {
+        return {
+          ok: false,
+          mensaje:
+            error.message ||
+            "No se pudieron guardar los pagos puntuales en el Pasaporte.",
+        };
+      }
+    }
+
+    setViviendas((prev) =>
+      prev.map((v) => {
+        if (v.id !== contratoId) return v;
+        const rentasTotLocal = v.movimientos.filter(
+          (m) => m.tipo === "renta" && !m.esHistoricoInicial
+        );
+        const rentasPagLocal = rentasTotLocal.filter(
+          (m) => m.estado !== "pendiente"
+        );
+        const totalCert = esRestablecer ? rentasTotLocal.length : totalPagos;
+        const pagCert = esRestablecer ? rentasPagLocal.length : pagosPuntuales;
+        const pctCert =
+          totalCert > 0 ? Math.round((pagCert / totalCert) * 100) : 100;
+
+        return {
+          ...v,
+          pasaportePagosPuntuales: puntualesDb,
+          pasaporteTotalPagos: totalDb,
+          certificadoInquilino: {
+            ...v.certificadoInquilino,
+            pagosPuntualesPct: pctCert,
+            mesesVerificados: pagCert,
+            selloVerificacion:
+              pagCert > 0 || totalCert > 0
+                ? `${pagCert} de ${totalCert} mensualidades verificadas`
+                : "Cuenta nueva verificada · Historial en construcción",
+          },
+        };
+      })
+    );
+
+    const msg = esRestablecer
+      ? "Pasaporte restablecido al cálculo automático según los recibos de la app."
+      : `Pasaporte actualizado: ${pagosPuntuales} de ${totalPagos} pagos puntuales validados.`;
+    mostrarToast(msg);
+    return { ok: true, mensaje: msg };
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -2747,6 +2854,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toggleAveriasVivienda,
         guardarConfigAvisoImpago,
         actualizarEmailsInquilinos,
+        editarPagosPuntualesPasaporte,
       }}
     >
       {children}

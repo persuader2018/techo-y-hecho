@@ -139,6 +139,8 @@ export interface ViviendaContratoDemo {
   ultimaActualizacionRenta?: string;
   rentaProgramadaEur?: number;
   mesEfectoRenta?: string;
+  pasaportePagosPuntuales?: number | null;
+  pasaporteTotalPagos?: number | null;
   estadoInicialValidadoInquilino?: boolean;
   estadoInicialValidadoFecha?: string;
   urlContratoPdf?: string;

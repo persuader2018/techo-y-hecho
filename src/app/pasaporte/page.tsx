@@ -77,14 +77,33 @@ export default function PasaportePage() {
     );
   }
 
-  // Cálculo REAL del histórico de pagos desde el registro (excluye histórico previo auto-generado)
-  const todasLasRentas = viviendas.flatMap((v) =>
-    v.movimientos.filter((m) => m.tipo === "renta" && !m.esHistoricoInicial)
-  );
-  const rentasPagadas = todasLasRentas.filter((m) => m.estado !== "pendiente");
+  // Cálculo del histórico de pagos: prioridad al ajuste validado por el propietario por contrato
+  let totalRentasPasaporte = 0;
+  let rentasPuntualesPasaporte = 0;
+  let validadoPorPropietario = false;
+
+  for (const v of viviendas) {
+    if (
+      typeof v.pasaportePagosPuntuales === "number" &&
+      typeof v.pasaporteTotalPagos === "number"
+    ) {
+      rentasPuntualesPasaporte += v.pasaportePagosPuntuales;
+      totalRentasPasaporte += v.pasaporteTotalPagos;
+      validadoPorPropietario = true;
+    } else {
+      const rentasContrato = v.movimientos.filter(
+        (m) => m.tipo === "renta" && !m.esHistoricoInicial
+      );
+      totalRentasPasaporte += rentasContrato.length;
+      rentasPuntualesPasaporte += rentasContrato.filter(
+        (m) => m.estado !== "pendiente"
+      ).length;
+    }
+  }
+
   const puntualidadPct =
-    todasLasRentas.length > 0
-      ? Math.round((rentasPagadas.length / todasLasRentas.length) * 100)
+    totalRentasPasaporte > 0
+      ? Math.round((rentasPuntualesPasaporte / totalRentasPasaporte) * 100)
       : null;
 
   // Referencia del anterior propietario SOLO indicando que autorizaría contacto (sin teléfono directo)
@@ -252,9 +271,15 @@ export default function PasaportePage() {
                   <span className="block font-editorial text-3xl text-emerald-950">
                     {puntualidadPct !== null ? `${puntualidadPct} %` : "Nuevo"}
                   </span>
-                  <span className="text-xs font-semibold text-emerald-800">
-                    Pagos puntuales ({rentasPagadas.length}/{todasLasRentas.length})
+                  <span className="text-xs font-semibold text-emerald-800 block">
+                    Pagos puntuales ({rentasPuntualesPasaporte}/
+                    {totalRentasPasaporte})
                   </span>
+                  {validadoPorPropietario && (
+                    <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-emerald-200/70 text-emerald-950 text-[10px] font-bold">
+                      Validado por propietario
+                    </span>
+                  )}
                 </div>
 
                 <div className="p-4 rounded-xl bg-surface-container-low text-center">

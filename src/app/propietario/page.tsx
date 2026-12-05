@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
+  Award,
   Building2,
   Calendar,
   Camera,
@@ -22,6 +23,7 @@ import {
   Mail,
   MessageCircle,
   Plus,
+  RotateCcw,
   Scale,
   Share2,
   Sparkles,
@@ -99,6 +101,7 @@ export default function PropietarioPage() {
     toggleAveriasVivienda,
     guardarConfigAvisoImpago,
     actualizarEmailsInquilinos,
+    editarPagosPuntualesPasaporte,
     mostrarToast,
   } = useApp();
 
@@ -189,6 +192,11 @@ export default function PropietarioPage() {
   const [nuevoEmailInqDirecto, setNuevoEmailInqDirecto] = useState("");
   const [guardandoEmailsInq, setGuardandoEmailsInq] = useState(false);
 
+  // Ajuste de pagos puntuales en Pasaporte del Inquilino
+  const [pasaportePuntualesInput, setPasaportePuntualesInput] = useState("");
+  const [pasaporteTotalInput, setPasaporteTotalInput] = useState("");
+  const [guardandoPasaportePagos, setGuardandoPasaportePagos] = useState(false);
+
   useEffect(() => {
     const hoy = new Date().toISOString().slice(0, 10);
     setFechaInicio(hoy);
@@ -234,6 +242,24 @@ export default function PropietarioPage() {
     );
     setUltimoPdfRenta(null);
     setUltimoPdfCierre(null);
+    const rentasEvalAuto = viviendaActiva.movimientos.filter(
+      (m) => m.tipo === "renta" && !m.esHistoricoInicial
+    );
+    const rentasPagAuto = rentasEvalAuto.filter(
+      (m) => m.estado !== "pendiente"
+    );
+    if (
+      viviendaActiva.pasaportePagosPuntuales !== null &&
+      viviendaActiva.pasaportePagosPuntuales !== undefined &&
+      viviendaActiva.pasaporteTotalPagos !== null &&
+      viviendaActiva.pasaporteTotalPagos !== undefined
+    ) {
+      setPasaportePuntualesInput(String(viviendaActiva.pasaportePagosPuntuales));
+      setPasaporteTotalInput(String(viviendaActiva.pasaporteTotalPagos));
+    } else {
+      setPasaportePuntualesInput(String(rentasPagAuto.length));
+      setPasaporteTotalInput(String(rentasEvalAuto.length));
+    }
   }, [viviendaActiva, usuario?.nombre]);
 
   if (usuario && usuario.rol !== "propietario") {
@@ -655,6 +681,61 @@ export default function PropietarioPage() {
     } finally {
       setDescargandoPdfHist(false);
     }
+  };
+
+  const handleGuardarPasaportePagos = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!viviendaActiva) return;
+    const puntuales = Number(pasaportePuntualesInput);
+    const total = Number(pasaporteTotalInput);
+    if (
+      !Number.isInteger(puntuales) ||
+      !Number.isInteger(total) ||
+      puntuales < 0 ||
+      total < 0 ||
+      puntuales > total
+    ) {
+      setMsgContrato(
+        "Introduce números enteros positivos y asegúrate de que los meses puntuales no superen el total de meses."
+      );
+      return;
+    }
+    setGuardandoPasaportePagos(true);
+    const res = await editarPagosPuntualesPasaporte(
+      viviendaActiva.id,
+      puntuales,
+      total
+    );
+    setGuardandoPasaportePagos(false);
+    setMsgContrato(res.mensaje);
+  };
+
+  const handleRestablecerPasaportePagos = async () => {
+    if (!viviendaActiva) return;
+    setGuardandoPasaportePagos(true);
+    const res = await editarPagosPuntualesPasaporte(
+      viviendaActiva.id,
+      null,
+      null
+    );
+    setGuardandoPasaportePagos(false);
+    setMsgContrato(res.mensaje);
+  };
+
+  const handleRellenarTodosPuntuales = () => {
+    if (!viviendaActiva) return;
+    const refHoy = hoyIso || new Date().toISOString().slice(0, 10);
+    const [ay, am] = refHoy.split("-").map(Number);
+    const [iy, im] = (viviendaActiva.fechaInicio || refHoy)
+      .split("-")
+      .map(Number);
+    const mesesTranscurridos = Math.max(1, (ay - iy) * 12 + (am - im) + 1);
+    const rentasRealCount = viviendaActiva.movimientos.filter(
+      (m) => m.tipo === "renta"
+    ).length;
+    const sugerido = Math.max(mesesTranscurridos, rentasRealCount, 1);
+    setPasaportePuntualesInput(String(sugerido));
+    setPasaporteTotalInput(String(sugerido));
   };
 
   return (
@@ -1986,6 +2067,111 @@ export default function PropietarioPage() {
                   </div>
                 )}
               </div>
+
+              {/* 7. Pasaporte del inquilino · Pagos puntuales (activo o finalizado) */}
+              <form
+                onSubmit={handleGuardarPasaportePagos}
+                className="md:col-span-2 bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary">
+                    <Award className="w-4 h-4 text-secondary" />
+                    Pasaporte del inquilino · Pagos puntuales
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                      viviendaActiva.pasaportePagosPuntuales !== null &&
+                      viviendaActiva.pasaportePagosPuntuales !== undefined &&
+                      viviendaActiva.pasaporteTotalPagos !== null &&
+                      viviendaActiva.pasaporteTotalPagos !== undefined
+                        ? "bg-emerald-100 text-emerald-900"
+                        : "bg-surface-container-low text-outline"
+                    }`}
+                  >
+                    {viviendaActiva.pasaportePagosPuntuales !== null &&
+                    viviendaActiva.pasaportePagosPuntuales !== undefined &&
+                    viviendaActiva.pasaporteTotalPagos !== null &&
+                    viviendaActiva.pasaporteTotalPagos !== undefined
+                      ? `Validado por propietario (${viviendaActiva.pasaportePagosPuntuales}/${viviendaActiva.pasaporteTotalPagos})`
+                      : "Cálculo automático según recibos"}
+                  </span>
+                </div>
+
+                <p className="text-xs text-on-surface-variant leading-relaxed">
+                  Si el inquilino ha pagado siempre puntualmente y olvidó
+                  marcar algún recibo en la app (o el contrato empezó antes de
+                  usar Techo y Hecho), puedes validar aquí sus pagos puntuales
+                  reales para que queden reflejados en su Pasaporte.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-primary">
+                      Meses pagados puntualmente
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      required
+                      value={pasaportePuntualesInput}
+                      onChange={(e) =>
+                        setPasaportePuntualesInput(e.target.value)
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-primary">
+                      Total de meses evaluados
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      required
+                      value={pasaporteTotalInput}
+                      onChange={(e) => setPasaporteTotalInput(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleRellenarTodosPuntuales}
+                    className="btn-press px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 text-xs font-bold"
+                  >
+                    Marcar todos al día (100 %)
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={guardandoPasaportePagos}
+                    className="btn-press px-5 py-2.5 rounded-xl bg-primary text-on-primary text-xs font-bold disabled:opacity-50"
+                  >
+                    {guardandoPasaportePagos
+                      ? "Guardando..."
+                      : "Guardar en el Pasaporte"}
+                  </button>
+
+                  {viviendaActiva.pasaportePagosPuntuales !== null &&
+                    viviendaActiva.pasaportePagosPuntuales !== undefined &&
+                    viviendaActiva.pasaporteTotalPagos !== null &&
+                    viviendaActiva.pasaporteTotalPagos !== undefined && (
+                      <button
+                        type="button"
+                        disabled={guardandoPasaportePagos}
+                        onClick={handleRestablecerPasaportePagos}
+                        className="btn-press px-4 py-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container text-primary text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Volver al cálculo automático
+                      </button>
+                    )}
+                </div>
+              </form>
             </div>
           </div>
         )}

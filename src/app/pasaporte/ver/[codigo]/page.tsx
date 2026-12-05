@@ -15,6 +15,7 @@ interface PasaportePublico {
   presentacion?: string;
   total_rentas?: number;
   rentas_puntuales?: number;
+  validado_propietario?: boolean;
   solvencia?: {
     solvency_score?: number;
     max_safe_rent_35pct?: number;
@@ -121,9 +122,14 @@ function PasaportePublicoContenido() {
                       )} %`
                     : "Nuevo"}
                 </span>
-                <span className="text-xs font-semibold text-emerald-800">
+                <span className="text-xs font-semibold text-emerald-800 block">
                   Pagos puntuales ({datos.rentas_puntuales}/{datos.total_rentas})
                 </span>
+                {datos.validado_propietario && (
+                  <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-emerald-200/70 text-emerald-950 text-[10px] font-bold">
+                    Validado por propietario
+                  </span>
+                )}
               </div>
               <div className="p-4 rounded-xl bg-surface-container-low">
                 <span className="block font-editorial text-3xl text-primary">
