@@ -5,6 +5,21 @@
     ],
     "target": {
       "namespace": "android_app",
+      "package_name": "app.vercel.inquicheck",
+      "sha256_cert_fingerprints": [
+        "91:B3:1B:B6:61:52:2C:98:B6:D4:E4:0C:C7:52:6A:2A:5E:95:8E:8E:F9:32:6E:3A:D3:36:F6:C6:EC:CE:40:76",
+        "28:BC:CE:AD:83:47:F3:46:52:FE:20:98:00:4B:98:9A:33:82:DB:34:8C:4D:12:CD:49:6E:78:ED:26:AD:C4:62",
+        "A2:6C:9F:9F:D0:35:5B:FD:10:AB:CF:D3:CB:9F:28:13:EC:DC:D3:96:BB:50:4E:76:15:0E:22:46:26:51:29:FA",
+        "2C:77:46:99:BC:DF:61:BF:59:00:E7:27:82:D6:9E:54:48:7E:4F:51:40:0B:02:28:C4:8E:DB:6F:BC:D8:E2:F6"
+      ]
+    }
+  },
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
       "package_name": "app.vercel.techo_y_hecho",
       "sha256_cert_fingerprints": [
         "44:9B:67:24:99:03:49:7B:C1:D6:1D:C2:1B:A9:D4:FA:14:E6:46:A7:53:D3:1A:C8:38:D6:8A:9C:B5:A7:5D:3E"
