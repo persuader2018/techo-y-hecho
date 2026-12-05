@@ -13,9 +13,11 @@ export type TipoContratoLegal = "habitual" | "temporada" | "habitaciones";
 export interface EvaluacionActualizacionRenta {
   puedeAplicarHoy: boolean;
   enVentanaAvisoPrevio: boolean;
+  esMomentoLegalOptimo: boolean;
   fechaBaseReferencia: string;
   proximaFechaElegible: string;
   fechaInicioVentanaAviso: string;
+  mesEfectoSugerido: string;
   diasHastaProximaActualizacion: number;
   diasHastaVentanaAviso: number;
   motivo: string;
@@ -117,28 +119,36 @@ export function evaluarActualizacionRentaLegal(
 
   const puedeAplicarHoy = diasHastaProxima <= 0;
   const enVentanaAvisoPrevio = !puedeAplicarHoy && diasHastaProxima <= 30;
+  const esMomentoLegalOptimo = puedeAplicarHoy || enVentanaAvisoPrevio;
+
+  const mesSiguiente = addMonthsUtc(hoy, 1);
+  const mesEfectoSugerido = `${mesSiguiente.getUTCFullYear()}-${String(
+    mesSiguiente.getUTCMonth() + 1
+  ).padStart(2, "0")}`;
 
   let motivo: string;
   if (puedeAplicarHoy) {
-    motivo = `Ha transcurrido al menos 1 año desde ${formatearFechaEs(
+    motivo = `Se ha cumplido la anualidad desde ${formatearFechaEs(
       formatIso(fechaBase)
-    )}. Ya puedes aplicar la actualización anual legal (recuerda notificar al inquilino por escrito para que surta efecto al mes siguiente).`;
+    )}. Ya corresponde actualizar la renta (entrará en vigor en el recibo del mes siguiente tras avisar al inquilino).`;
   } else if (enVentanaAvisoPrevio) {
     motivo = `Faltan ${diasHastaProxima} días para cumplir la anualidad (${formatearFechaEs(
       formatIso(proximaElegible)
-    )}). Estás en el plazo ideal de preaviso legal de 30 días para enviar el comunicado al inquilino.`;
+    )}). Estás dentro del mes previo recomendado para actualizar la renta y mandar el aviso antes de que empiece el nuevo periodo.`;
   } else {
-    motivo = `Según el Art. 18 de la LAU, la renta solo puede actualizarse una vez al año. La próxima fecha legal será el ${formatearFechaEs(
+    motivo = `Aviso legal (Art. 18 LAU): la actualización anual corresponde a partir de ${formatearFechaEs(
       formatIso(proximaElegible)
-    )} (faltan ${diasHastaProxima} días).`;
+    )} (faltan ${diasHastaProxima} días). Puedes aplicarla igualmente si necesitas dejar programado el aviso para el mes siguiente.`;
   }
 
   return {
     puedeAplicarHoy,
     enVentanaAvisoPrevio,
+    esMomentoLegalOptimo,
     fechaBaseReferencia: formatIso(fechaBase),
     proximaFechaElegible: formatIso(proximaElegible),
     fechaInicioVentanaAviso: formatIso(inicioVentanaAviso),
+    mesEfectoSugerido,
     diasHastaProximaActualizacion: diasHastaProxima,
     diasHastaVentanaAviso,
     motivo,

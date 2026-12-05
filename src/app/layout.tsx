@@ -22,7 +22,7 @@ const jakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata: Metadata = {
-  title: "Techo y Hecho | Gestión Serena del Alquiler en España",
+  title: "Techo y Hecho | Gestión Tranquila del Alquiler en España",
   description:
     "Espacio neutral entre propietarios e inquilinos en España. Recibos legales, mediación IA en averías (Art. 21 LAU), calculadora RDL 29/2026 y Pasaporte de Buen Inquilino y Casero. Gratis para siempre para 1 vivienda.",
   manifest: "/manifest.json",

@@ -12,6 +12,7 @@ export interface MovimientoDemo {
   mesReferencia?: string;
   fechaLimitePago?: string;
   avisoVencidoEnviadoEn?: string;
+  esHistoricoInicial?: boolean;
 }
 
 export type EstadoIncidencia =
@@ -136,6 +137,8 @@ export interface ViviendaContratoDemo {
   fianzaDevueltaCompleta?: boolean;
   notaCierreFianza?: string;
   ultimaActualizacionRenta?: string;
+  rentaProgramadaEur?: number;
+  mesEfectoRenta?: string;
   estadoInicialValidadoInquilino?: boolean;
   estadoInicialValidadoFecha?: string;
   urlContratoPdf?: string;

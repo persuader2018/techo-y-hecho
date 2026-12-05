@@ -3,6 +3,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   AVISO_IMPAGO_ESTANDAR_LAU,
   calcularCicloPagoMensual,
+  calcularProrrateoPrimerMes,
+  generarListaMesesDesdeInicio,
   renderizarAvisoImpago,
 } from "@/lib/impago-legal";
 
@@ -15,6 +17,8 @@ interface ContratoSyncRow {
   emails_inquilinos?: string[] | null;
   fecha_inicio: string | null;
   renta_mensual_eur: number;
+  renta_programada_eur?: number | null;
+  mes_efecto_renta?: string | null;
   dia_pago_mes: number | null;
   rango_pago_fin: number | null;
   plantilla_aviso_impago: string | null;
@@ -145,7 +149,7 @@ export async function sincronizarRentasMensuales(
   const cicloBase = calcularCicloPagoMensual({ fechaReferencia: ahora });
 
   const selectColumns =
-    "id, vivienda_id, propietario_id, inquilino_id, email_inquilino_invitado, emails_inquilinos, fecha_inicio, renta_mensual_eur, dia_pago_mes, rango_pago_fin, plantilla_aviso_impago, emails_impago_ia_activos, estado, viviendas(alias, direccion)";
+    "id, vivienda_id, propietario_id, inquilino_id, email_inquilino_invitado, emails_inquilinos, fecha_inicio, renta_mensual_eur, renta_programada_eur, mes_efecto_renta, dia_pago_mes, rango_pago_fin, plantilla_aviso_impago, emails_impago_ia_activos, estado, viviendas(alias, direccion)";
 
   let contratos: ContratoSyncRow[] = [];
 
@@ -235,112 +239,199 @@ export async function sincronizarRentasMensuales(
         .filter(Boolean);
     }
 
-    // 0. Asegurar que exista el primer recibo del mes de firma/inicio del contrato
-    const fechaInicioDate = parseFechaInicioUtc(contrato.fecha_inicio);
-    if (fechaInicioDate) {
-      const cicloInicio = calcularCicloPagoMensual({
-        diaPagoMes: contrato.dia_pago_mes,
-        rangoPagoFin: contrato.rango_pago_fin,
-        fechaReferencia: fechaInicioDate,
-      });
+    // 0. Promover renta programada si ya llegó su mes de efecto (ej. aviso en Nov -> efecto 1 Dic)
+    let rentaVigente = Number(contrato.renta_mensual_eur || 0);
+    let rentaPromovidaAhora = false;
+    if (
+      contrato.renta_programada_eur &&
+      contrato.mes_efecto_renta &&
+      ciclo.mesReferencia >= contrato.mes_efecto_renta
+    ) {
+      rentaVigente = Number(contrato.renta_programada_eur);
+      rentaPromovidaAhora = true;
+      await admin
+        .from("contratos")
+        .update({
+          renta_mensual_eur: rentaVigente,
+          renta_programada_eur: null,
+          mes_efecto_renta: null,
+        })
+        .eq("id", contrato.id);
+    }
 
-      if (cicloInicio.mesReferencia <= ciclo.mesReferencia) {
-        const { data: existenteInicio } = await admin
-          .from("movimientos")
-          .select("id")
-          .eq("contrato_id", contrato.id)
-          .eq("tipo", "renta")
-          .eq("mes_referencia", cicloInicio.mesReferencia)
-          .maybeSingle();
+    // Obtener los recibos de renta ya existentes para este contrato
+    const { data: movimientosRentaExistentes } = await admin
+      .from("movimientos")
+      .select(
+        "id, mes_referencia, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur"
+      )
+      .eq("contrato_id", contrato.id)
+      .eq("tipo", "renta");
 
-        if (!existenteInicio) {
-          const { data: insInicio, error: errInicio } = await admin
+    const mapaPorMes = new Map<
+      string,
+      {
+        id: string;
+        mes_referencia: string | null;
+        estado_pago: string;
+        fecha_limite_pago: string | null;
+        aviso_mensual_enviado_en: string | null;
+        aviso_vencido_enviado_en: string | null;
+        importe_total_eur: number;
+      }
+    >();
+    for (const mov of movimientosRentaExistentes || []) {
+      if (mov.mes_referencia) {
+        mapaPorMes.set(String(mov.mes_referencia), mov);
+      }
+    }
+
+    // 1. Generar meses anteriores como pagados (histórico inicial con prorrateo si aplica) y mes actual como pendiente
+    let movActual = mapaPorMes.get(ciclo.mesReferencia) ?? null;
+
+    if (contrato.fecha_inicio) {
+      const listaMeses = generarListaMesesDesdeInicio(
+        contrato.fecha_inicio,
+        ahora,
+        contrato.dia_pago_mes,
+        contrato.rango_pago_fin,
+        24
+      );
+
+      for (const itemMes of listaMeses) {
+        const yaExiste = mapaPorMes.get(itemMes.mesReferencia);
+
+        if (!itemMes.esMesActual) {
+          if (!yaExiste) {
+            const prorrateo = itemMes.esPrimerMesContrato
+              ? calcularProrrateoPrimerMes(contrato.fecha_inicio, rentaVigente)
+              : { importe: rentaVigente, esProrrateado: false, diasCobrados: 30, diasDelMes: 30 };
+
+            const conceptoHist = prorrateo.esProrrateado
+              ? `Mensualidad de renta — ${itemMes.periodoMesLabel} (prorrateo ${prorrateo.diasCobrados}/${prorrateo.diasDelMes} días)`
+              : `Mensualidad de renta — ${itemMes.periodoMesLabel}`;
+
+            const { error: errHist } = await admin.from("movimientos").insert({
+              contrato_id: contrato.id,
+              tipo: "renta",
+              concepto: conceptoHist,
+              periodo_mes: itemMes.periodoMesLabel,
+              mes_referencia: itemMes.mesReferencia,
+              fecha_limite_pago: itemMes.fechaLimitePago,
+              fecha_pago: itemMes.esPrimerMesContrato
+                ? contrato.fecha_inicio.slice(0, 10)
+                : `${itemMes.mesReferencia}-01`,
+              importe_total_eur: prorrateo.importe,
+              porcentaje_inquilino: 100,
+              estado_pago: "verificado_propietario",
+              es_historico_inicial: true,
+            });
+
+            if (!errHist) {
+              recibosCreados += 1;
+            }
+          }
+          continue;
+        }
+
+        // Mes en curso
+        if (yaExiste) {
+          movActual = yaExiste;
+          if (
+            rentaPromovidaAhora &&
+            yaExiste.estado_pago === "pendiente" &&
+            !itemMes.esPrimerMesContrato
+          ) {
+            await admin
+              .from("movimientos")
+              .update({ importe_total_eur: rentaVigente })
+              .eq("id", yaExiste.id);
+            movActual.importe_total_eur = rentaVigente;
+          }
+        } else if (ciclo.debeGenerarseHoy) {
+          const prorrateoActual = itemMes.esPrimerMesContrato
+            ? calcularProrrateoPrimerMes(contrato.fecha_inicio, rentaVigente)
+            : { importe: rentaVigente, esProrrateado: false, diasCobrados: 30, diasDelMes: 30 };
+
+          const conceptoActual = prorrateoActual.esProrrateado
+            ? `Mensualidad de renta — ${itemMes.periodoMesLabel} (prorrateo ${prorrateoActual.diasCobrados}/${prorrateoActual.diasDelMes} días)`
+            : `Mensualidad de renta — ${itemMes.periodoMesLabel}`;
+
+          const { data: insertado, error: insertError } = await admin
             .from("movimientos")
             .insert({
               contrato_id: contrato.id,
               tipo: "renta",
-              concepto: `Mensualidad de renta — ${cicloInicio.periodoMesLabel}`,
-              periodo_mes: `${cicloInicio.mesReferencia}-01`,
-              mes_referencia: cicloInicio.mesReferencia,
-              fecha_limite_pago: cicloInicio.fechaLimitePago,
-              importe_total_eur: Number(contrato.renta_mensual_eur || 0),
+              concepto: conceptoActual,
+              periodo_mes: itemMes.periodoMesLabel,
+              mes_referencia: itemMes.mesReferencia,
+              fecha_limite_pago: itemMes.fechaLimitePago,
+              importe_total_eur: prorrateoActual.importe,
               porcentaje_inquilino: 100,
-              pagado_por_inquilino: false,
               estado_pago: "pendiente",
+              es_historico_inicial: false,
               aviso_mensual_enviado_en: ahoraIso,
             })
-            .select("id")
+            .select(
+              "id, mes_referencia, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur"
+            )
             .maybeSingle();
 
-          if (!errInicio && insInicio) {
+          if (!insertError && insertado) {
+            movActual = insertado;
             recibosCreados += 1;
+
+            if (inquilinoIds.length > 0) {
+              const notifRows = inquilinoIds.map((uid) => ({
+                usuario_id: uid,
+                vivienda_id: contrato.vivienda_id,
+                tipo: "recibo",
+                titulo: `Nueva mensualidad disponible (${itemMes.periodoMesLabel})`,
+                mensaje: `Ya tienes disponible el recibo de ${prorrateoActual.importe.toFixed(
+                  2
+                )} € de ${direccionVivienda}. Plazo de pago hasta el día ${
+                  ciclo.diaLimitePago
+                }.`,
+                enlace: "/pagos",
+              }));
+
+              await admin.from("notificaciones").insert(notifRows);
+              await enviarPushSiConfigurado(admin, inquilinoIds, {
+                title: `Mensualidad ${itemMes.periodoMesLabel}`,
+                body: `Recibo pendiente (${prorrateoActual.importe.toFixed(
+                  2
+                )} €). Plazo hasta el día ${ciclo.diaLimitePago}.`,
+                url: "/pagos",
+                tipo: "recibo",
+              });
+            }
           }
         }
       }
-    }
-
-    // 1. Buscar o crear movimiento de renta del mes actual (día 1 o día configurado)
-    const { data: existente } = await admin
-      .from("movimientos")
-      .select(
-        "id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur"
-      )
-      .eq("contrato_id", contrato.id)
-      .eq("tipo", "renta")
-      .eq("mes_referencia", ciclo.mesReferencia)
-      .maybeSingle();
-
-    let movActual = existente;
-
-    if (!movActual && ciclo.debeGenerarseHoy) {
+    } else if (!movActual && ciclo.debeGenerarseHoy) {
       const { data: insertado, error: insertError } = await admin
         .from("movimientos")
         .insert({
           contrato_id: contrato.id,
           tipo: "renta",
           concepto: `Mensualidad de renta — ${ciclo.periodoMesLabel}`,
-          periodo_mes: `${ciclo.mesReferencia}-01`,
+          periodo_mes: ciclo.periodoMesLabel,
           mes_referencia: ciclo.mesReferencia,
           fecha_limite_pago: ciclo.fechaLimitePago,
-          importe_total_eur: Number(contrato.renta_mensual_eur || 0),
+          importe_total_eur: rentaVigente,
           porcentaje_inquilino: 100,
-          pagado_por_inquilino: false,
           estado_pago: "pendiente",
+          es_historico_inicial: false,
           aviso_mensual_enviado_en: ahoraIso,
         })
         .select(
-          "id, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur"
+          "id, mes_referencia, estado_pago, fecha_limite_pago, aviso_mensual_enviado_en, aviso_vencido_enviado_en, importe_total_eur"
         )
         .maybeSingle();
 
       if (!insertError && insertado) {
         movActual = insertado;
         recibosCreados += 1;
-
-        if (inquilinoIds.length > 0) {
-          const notifRows = inquilinoIds.map((uid) => ({
-            usuario_id: uid,
-            vivienda_id: contrato.vivienda_id,
-            tipo: "recibo",
-            titulo: `Nueva mensualidad disponible (${ciclo.periodoMesLabel})`,
-            mensaje: `Ya tienes disponible el recibo de ${Number(
-              contrato.renta_mensual_eur || 0
-            ).toFixed(2)} € de ${direccionVivienda}. Plazo de pago hasta el día ${
-              ciclo.diaLimitePago
-            }.`,
-            enlace: "/pagos",
-          }));
-
-          await admin.from("notificaciones").insert(notifRows);
-          await enviarPushSiConfigurado(admin, inquilinoIds, {
-            title: `Mensualidad ${ciclo.periodoMesLabel}`,
-            body: `Recibo pendiente (${Number(contrato.renta_mensual_eur || 0).toFixed(
-              2
-            )} €). Plazo hasta el día ${ciclo.diaLimitePago}.`,
-            url: "/pagos",
-            tipo: "recibo",
-          });
-        }
       }
     }
 

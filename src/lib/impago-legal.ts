@@ -91,11 +91,9 @@ export function calcularCicloPagoMensual(params?: {
       : null;
 
   // Regla acordada:
-  // - Por defecto (día 5 o día 1 sin rango): el recibo se genera el día 1 y vence tras pasar el día 5.
-  // - Si el propietario configuró manualmente otro día distinto al 1 (o un rango final):
-  //   se genera el día de inicio (o día 1 si inicio es 1) y vence al pasar `rango_pago_fin ?? dia_pago_mes`.
-  const tieneInicioPersonalizado = diaPago !== 1 && diaPago !== 5;
-  const diaInicioGeneracion = tieneInicioPersonalizado ? diaPago : 1;
+  // - El recibo del mes en curso se genera siempre el día 1 de cada mes (ej. 1/1/2027 -> Enero 2027).
+  // - Vence tras pasar el día límite configurado (por defecto día 5).
+  const diaInicioGeneracion = 1;
 
   let diaLimitePago: number;
   if (rangoFin !== null) {
@@ -192,4 +190,108 @@ export function renderizarAvisoImpago(
     .replace(/\{\{mes\}\}/gi, datos.periodoMes)
     .replace(/\{\{importe\}\}/gi, importeTexto)
     .replace(/\{\{fechaLimite\}\}/gi, datos.fechaLimitePago);
+}
+
+export interface ProrrateoPrimerMes {
+  importe: number;
+  esProrrateado: boolean;
+  diasCobrados: number;
+  diasDelMes: number;
+}
+
+/**
+ * Calcula el prorrateo proporcional por días naturales del primer mes de contrato
+ * si no empieza el día 1. Ej.: inicio 22/11/2026 con renta 1.050 € -> 9/30 días = 315,00 €.
+ */
+export function calcularProrrateoPrimerMes(
+  fechaInicioIso: string,
+  rentaMensualEur: number
+): ProrrateoPrimerMes {
+  const limpia = (fechaInicioIso || "").slice(0, 10);
+  const partes = limpia.split("-").map(Number);
+  if (partes.length !== 3 || partes.some((n) => Number.isNaN(n))) {
+    return {
+      importe: Number(Number(rentaMensualEur || 0).toFixed(2)),
+      esProrrateado: false,
+      diasCobrados: 30,
+      diasDelMes: 30,
+    };
+  }
+
+  const [year, month1, day] = partes;
+  const diasDelMes = getLastDayOfMonth(year, month1 - 1);
+  if (day <= 1 || day > diasDelMes) {
+    return {
+      importe: Number(Number(rentaMensualEur || 0).toFixed(2)),
+      esProrrateado: false,
+      diasCobrados: diasDelMes,
+      diasDelMes,
+    };
+  }
+
+  const diasCobrados = diasDelMes - day + 1;
+  const importe = Math.round(((rentaMensualEur * diasCobrados) / diasDelMes) * 100) / 100;
+
+  return {
+    importe,
+    esProrrateado: true,
+    diasCobrados,
+    diasDelMes,
+  };
+}
+
+export interface MesContratoGenerado {
+  mesReferencia: string; // YYYY-MM
+  periodoMesLabel: string; // Ej. "Noviembre 2026"
+  esMesActual: boolean;
+  esPrimerMesContrato: boolean;
+  fechaLimitePago: string;
+}
+
+/**
+ * Genera la lista ordenada de meses desde el inicio del contrato (hasta máx. 24 meses atrás)
+ * hasta el mes en curso inclusive.
+ */
+export function generarListaMesesDesdeInicio(
+  fechaInicioIso: string,
+  fechaReferencia: Date = new Date(),
+  diaPagoMes?: number | null,
+  rangoPagoFin?: number | null,
+  maxMesesAtras = 24
+): MesContratoGenerado[] {
+  const limpia = (fechaInicioIso || "").slice(0, 10);
+  const partes = limpia.split("-").map(Number);
+  if (partes.length !== 3 || partes.some((n) => Number.isNaN(n))) return [];
+
+  const [startYear, startMonth1] = partes;
+  const startTotal = startYear * 12 + (startMonth1 - 1);
+
+  const curYear = fechaReferencia.getUTCFullYear();
+  const curMonth0 = fechaReferencia.getUTCMonth();
+  const curTotal = curYear * 12 + curMonth0;
+
+  if (startTotal > curTotal) return [];
+
+  const fromTotal = Math.max(startTotal, curTotal - maxMesesAtras);
+  const resultado: MesContratoGenerado[] = [];
+
+  for (let m = fromTotal; m <= curTotal; m++) {
+    const y = Math.floor(m / 12);
+    const m0 = m % 12;
+    const refDate = new Date(Date.UTC(y, m0, 15));
+    const ciclo = calcularCicloPagoMensual({
+      diaPagoMes,
+      rangoPagoFin,
+      fechaReferencia: refDate,
+    });
+    resultado.push({
+      mesReferencia: ciclo.mesReferencia,
+      periodoMesLabel: ciclo.periodoMesLabel,
+      esMesActual: m === curTotal,
+      esPrimerMesContrato: m === startTotal,
+      fechaLimitePago: ciclo.fechaLimitePago,
+    });
+  }
+
+  return resultado;
 }

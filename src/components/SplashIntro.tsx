@@ -175,7 +175,7 @@ export default function SplashIntro() {
             }}
           />
           <p className="splash-subtitle-anim mt-3 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.22em] text-secondary">
-            Alquiler sereno y transparente
+            Alquiler tranquilo y transparente
           </p>
         </div>
       </div>

@@ -127,14 +127,16 @@ export default function PropietarioPage() {
   const [tensionada, setTensionada] = useState(false);
   const [codigoCreado, setCodigoCreado] = useState<string | null>(null);
 
-  // Edición manual de renta y días de pago
+  // Edición manual de renta, días de pago y fecha de inicio
   const [rentaManual, setRentaManual] = useState("");
   const [diaPagoManual, setDiaPagoManual] = useState("5");
   const [rangoFinManual, setRangoFinManual] = useState("");
+  const [fechaInicioManual, setFechaInicioManual] = useState("");
   const [guardandoRentaManual, setGuardandoRentaManual] = useState(false);
 
   // Modal confirmación actualización anual legal
   const [modalConfirmarRenta, setModalConfirmarRenta] = useState(false);
+  const [mesEfectoRenta, setMesEfectoRenta] = useState("");
   const [enviandoComRenta, setEnviandoComRenta] = useState(false);
   const [enviarEmailRenta, setEnviarEmailRenta] = useState(true);
   const [ultimoPdfRenta, setUltimoPdfRenta] = useState<{
@@ -201,6 +203,13 @@ export default function PropietarioPage() {
     setRangoFinManual(
       viviendaActiva.rangoPagoFin ? String(viviendaActiva.rangoPagoFin) : ""
     );
+    setFechaInicioManual(viviendaActiva.fechaInicio || "");
+    const ahora = new Date();
+    const sigMesDate = new Date(ahora.getFullYear(), ahora.getMonth() + 1, 1);
+    const sigMesStr = `${sigMesDate.getFullYear()}-${String(
+      sigMesDate.getMonth() + 1
+    ).padStart(2, "0")}`;
+    setMesEfectoRenta(viviendaActiva.mesEfectoRenta || sigMesStr);
     setImporteDevolver(String(viviendaActiva.fianzaEur));
     setEmailsImpagoActivo(viviendaActiva.emailsImpagoIaActivos !== false);
     const cicloActual = calcularCicloPagoMensual({
@@ -366,7 +375,8 @@ export default function PropietarioPage() {
       viviendaActiva.id,
       Number(rentaManual),
       Number(diaPagoManual) || 5,
-      rangoFinManual ? Number(rangoFinManual) : undefined
+      rangoFinManual ? Number(rangoFinManual) : undefined,
+      fechaInicioManual || undefined
     );
     setGuardandoRentaManual(false);
     setMsgContrato(res.mensaje);
@@ -378,12 +388,17 @@ export default function PropietarioPage() {
       nuevaRentaEur: calcAnual.rentaNuevaEur,
       porcentajeSubida: calcAnual.subidaPermitidaPct,
       normaAplicada: calcAnual.normaAplicada,
+      mesEfecto: mesEfectoRenta || undefined,
     });
     setModalConfirmarRenta(false);
     setMsgContrato(
-      `Renta actualizada legalmente a ${calcAnual.rentaNuevaEur.toFixed(
+      `Actualización registrada a ${calcAnual.rentaNuevaEur.toFixed(
         2
-      )} €/mes según ${calcAnual.normaAplicada}.`
+      )} €/mes (${calcAnual.normaAplicada})${
+        mesEfectoRenta
+          ? ` con efecto a partir del recibo de ${mesEfectoRenta}. El recibo del mes actual no se modifica.`
+          : "."
+      }`
     );
   };
 
@@ -1361,7 +1376,7 @@ export default function PropietarioPage() {
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* 1. Actualización anual legal (BLOQUEADA si no cumple 1 año + modal confirmación + PDF PRO) */}
+              {/* 1. Actualización anual legal (siempre disponible con aviso legal no bloqueante + mes efecto + PDF PRO) */}
               <div className="bg-surface-container-lowest rounded-2xl p-6 border border-outline-variant/40 space-y-4">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-secondary">
                   <TrendingUp className="w-4 h-4" />
@@ -1371,21 +1386,37 @@ export default function PropietarioPage() {
                 {evalRentaLegal && (
                   <div
                     className={`p-3.5 rounded-xl text-xs leading-relaxed border ${
-                      evalRentaLegal.puedeAplicarHoy
+                      evalRentaLegal.esMomentoLegalOptimo
                         ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                        : evalRentaLegal.enVentanaAvisoPrevio
+                        ? "bg-sky-50 border-sky-200 text-sky-950"
                         : "bg-amber-50 border-amber-200 text-amber-950"
                     }`}
                   >
                     <strong className="block mb-0.5">
-                      {evalRentaLegal.puedeAplicarHoy
+                      {evalRentaLegal.esMomentoLegalOptimo
                         ? "Anualidad cumplida: actualización permitida"
-                        : `Botón bloqueado hasta el ${formatearFechaEs(
+                        : evalRentaLegal.enVentanaAvisoPrevio
+                        ? `Preaviso legal activo (aniversario el ${formatearFechaEs(
+                            evalRentaLegal.proximaFechaElegible
+                          )})`
+                        : `Aviso legal: la anualidad corresponde el ${formatearFechaEs(
                             evalRentaLegal.proximaFechaElegible
                           )}`}
                     </strong>
                     {evalRentaLegal.motivo}
                   </div>
                 )}
+
+                {viviendaActiva.rentaProgramadaEur &&
+                  viviendaActiva.mesEfectoRenta && (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                      <strong>Próxima renta programada:</strong>{" "}
+                      {viviendaActiva.rentaProgramadaEur.toFixed(2)} €/mes a
+                      partir de <strong>{viviendaActiva.mesEfectoRenta}</strong>
+                      .
+                    </div>
+                  )}
 
                 {calcAnual && (
                   <div className="p-4 rounded-xl bg-surface-container-low border border-outline-variant/40 space-y-1 text-xs">
@@ -1405,22 +1436,29 @@ export default function PropietarioPage() {
                   </div>
                 )}
 
+                <div className="space-y-1 text-xs">
+                  <label className="font-semibold text-primary">
+                    Mes desde el que aplicará en los recibos
+                  </label>
+                  <input
+                    type="month"
+                    value={mesEfectoRenta}
+                    onChange={(e) => setMesEfectoRenta(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                  />
+                  <p className="text-[11px] text-outline">
+                    Por defecto el mes siguiente al aviso. El recibo del mes en
+                    curso no se altera.
+                  </p>
+                </div>
+
                 <button
                   type="button"
-                  disabled={
-                    viviendaActiva.estadoContrato === "finalizado" ||
-                    !evalRentaLegal?.puedeAplicarHoy
-                  }
+                  disabled={viviendaActiva.estadoContrato === "finalizado"}
                   onClick={() => setModalConfirmarRenta(true)}
                   className="btn-press w-full py-3 rounded-xl bg-primary text-on-primary text-xs font-bold disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  {evalRentaLegal?.puedeAplicarHoy
-                    ? "Aplicar actualización anual legal"
-                    : `Disponible a partir del ${
-                        evalRentaLegal
-                          ? formatearFechaEs(evalRentaLegal.proximaFechaElegible)
-                          : "aniversario"
-                      }`}
+                  Registrar actualización anual de renta
                 </button>
 
                 {/* Comunicado formal PDF + Email (PRO) */}
@@ -1568,6 +1606,24 @@ export default function PropietarioPage() {
                     Ejemplo: si el pago es «del día 1 al 5», pon 1 y 5. Si es un
                     día fijo, deja «Hasta día» vacío.
                   </p>
+
+                  <div className="space-y-1 pt-1">
+                    <label className="font-semibold text-primary">
+                      Fecha de inicio del contrato
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={fechaInicioManual}
+                      onChange={(e) => setFechaInicioManual(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-sm text-primary"
+                    />
+                    <p className="text-[11px] text-outline">
+                      Si pones una fecha pasada, los meses anteriores quedarán
+                      como pagados (histórico inicial) y solo quedará pendiente
+                      el mes en curso.
+                    </p>
+                  </div>
                 </div>
 
                 <button
@@ -1577,7 +1633,7 @@ export default function PropietarioPage() {
                 >
                   {guardandoRentaManual
                     ? "Guardando cambios..."
-                    : "Guardar renta y días de pago"}
+                    : "Guardar renta, fechas y días de pago"}
                 </button>
               </form>
 
@@ -2092,13 +2148,20 @@ export default function PropietarioPage() {
                   </div>
                 </div>
 
-                <input
-                  type="email"
-                  value={emailInq}
-                  onChange={(e) => setEmailInq(e.target.value)}
-                  placeholder="Email del inquilino (opcional)"
-                  className="w-full px-4 py-3 rounded-xl bg-surface-container-low text-sm text-primary"
-                />
+                <div className="space-y-1">
+                  <input
+                    type="email"
+                    required
+                    value={emailInq}
+                    onChange={(e) => setEmailInq(e.target.value)}
+                    placeholder="Email del inquilino autorizado *"
+                    className="w-full px-4 py-3 rounded-xl bg-surface-container-low text-sm text-primary"
+                  />
+                  <p className="text-[11px] text-outline px-1">
+                    Solo las cuentas con este email (o las que añadas en
+                    «Compartir») podrán vincular el piso con el código.
+                  </p>
+                </div>
 
                 <label className="flex items-center gap-2 text-xs text-on-surface-variant cursor-pointer">
                   <input
@@ -2203,7 +2266,7 @@ export default function PropietarioPage() {
               </button>
             </div>
             <p className="text-xs text-on-surface-variant leading-relaxed">
-              Vas a actualizar la renta oficial de{" "}
+              Vas a registrar la actualización de renta de{" "}
               <strong className="text-primary">{viviendaActiva.alias}</strong>{" "}
               de{" "}
               <strong className="text-primary">
@@ -2214,8 +2277,11 @@ export default function PropietarioPage() {
                 {calcAnual.rentaNuevaEur.toFixed(2)} €/mes
               </strong>{" "}
               (+{calcAnual.subidaPermitidaPct} % según {calcAnual.normaAplicada}
-              ). Recuerda avisar por escrito al inquilino antes de cobrar el
-              nuevo importe.
+              ) para que se aplique a partir del mes{" "}
+              <strong className="text-primary">
+                {mesEfectoRenta || "siguiente"}
+              </strong>
+              . El recibo del mes en curso no se altera.
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button

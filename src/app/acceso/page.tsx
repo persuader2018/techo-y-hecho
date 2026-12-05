@@ -127,7 +127,7 @@ function AccesoFormContenido() {
           <div className="relative z-10 space-y-5">
             <div className="flex items-center gap-2.5 text-[11px] font-semibold uppercase tracking-widest text-primary-fixed">
               <span className="w-2.5 h-2.5 rounded-full bg-secondary-fixed" />
-              Arrendamiento Sereno · Ed. 2026
+              Arrendamiento Tranquilo · Ed. 2026
             </div>
             <h2 className="font-editorial text-3xl sm:text-4xl text-surface-bright leading-tight font-normal pt-2">
               Habitar con certeza,

@@ -373,7 +373,9 @@ export default function PagosPage() {
                             }`}
                           >
                             {estaPagado
-                              ? "Pagado"
+                              ? mov.esHistoricoInicial
+                                ? "Pagado (histórico inicial)"
+                                : "Pagado"
                               : esperandoConfirm
                               ? "Pagado (pendiente confirmar propietario)"
                               : vencido

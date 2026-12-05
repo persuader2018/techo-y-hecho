@@ -77,9 +77,9 @@ export default function PasaportePage() {
     );
   }
 
-  // Cálculo REAL del histórico de pagos desde el registro (0 en cuentas nuevas)
+  // Cálculo REAL del histórico de pagos desde el registro (excluye histórico previo auto-generado)
   const todasLasRentas = viviendas.flatMap((v) =>
-    v.movimientos.filter((m) => m.tipo === "renta")
+    v.movimientos.filter((m) => m.tipo === "renta" && !m.esHistoricoInicial)
   );
   const rentasPagadas = todasLasRentas.filter((m) => m.estado !== "pendiente");
   const puntualidadPct =

@@ -19,7 +19,11 @@ import {
   type ViviendaContratoDemo,
 } from "@/lib/demo-data";
 import type { ResultadoSolvenciaIntegrada } from "@/lib/inquicheck-engine";
-import { calcularCicloPagoMensual } from "@/lib/impago-legal";
+import {
+  calcularCicloPagoMensual,
+  calcularProrrateoPrimerMes,
+  generarListaMesesDesdeInicio,
+} from "@/lib/impago-legal";
 import { supabase } from "@/lib/supabase";
 
 export interface UsuarioSesion {
@@ -170,12 +174,14 @@ interface AppContextType {
     nuevaRentaEur: number;
     porcentajeSubida: number;
     normaAplicada: string;
+    mesEfecto?: string;
   }) => Promise<void>;
   editarRentaYDiaPago: (
     contratoId: string,
     nuevaRenta: number,
     diaPagoMes: number,
-    rangoPagoFin?: number
+    rangoPagoFin?: number,
+    fechaInicio?: string
   ) => Promise<{ ok: boolean; mensaje: string }>;
   borrarVivienda: (
     viviendaContratoId: string
@@ -542,6 +548,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             avisoVencidoEnviadoEn: m.aviso_vencido_enviado_en
               ? String(m.aviso_vencido_enviado_en)
               : undefined,
+            esHistoricoInicial: Boolean(m.es_historico_inicial),
           }));
 
           const incs: IncidenciaDemo[] = (
@@ -630,7 +637,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             };
           });
 
-          const rentasTot = movs.filter((m) => m.tipo === "renta");
+          const rentasTot = movs.filter(
+            (m) => m.tipo === "renta" && !m.esHistoricoInicial
+          );
           const rentasPag = rentasTot.filter((m) => m.estado !== "pendiente");
           const pct =
             rentasTot.length > 0
@@ -716,6 +725,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               : undefined,
             ultimaActualizacionRenta: c.ultima_actualizacion_renta
               ? String(c.ultima_actualizacion_renta)
+              : undefined,
+            rentaProgramadaEur: c.renta_programada_eur
+              ? Number(c.renta_programada_eur)
+              : undefined,
+            mesEfectoRenta: c.mes_efecto_renta
+              ? String(c.mes_efecto_renta)
               : undefined,
             estadoInicialValidadoInquilino: Boolean(
               c.estado_inicial_validado_inquilino
@@ -1593,33 +1608,96 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     nuevaRentaEur,
     porcentajeSubida,
     normaAplicada,
+    mesEfecto,
   }: {
     nuevaRentaEur: number;
     porcentajeSubida: number;
     normaAplicada: string;
+    mesEfecto?: string;
   }) => {
     if (!viviendaActiva) return;
-    const hoyIso = new Date().toISOString().slice(0, 10);
+    const ahora = new Date();
+    const hoyIso = ahora.toISOString().slice(0, 10);
+    const mesActual = `${ahora.getUTCFullYear()}-${String(
+      ahora.getUTCMonth() + 1
+    ).padStart(2, "0")}`;
+    const mesSigDate = new Date(
+      Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth() + 1, 1)
+    );
+    const mesSiguienteStr = `${mesSigDate.getUTCFullYear()}-${String(
+      mesSigDate.getUTCMonth() + 1
+    ).padStart(2, "0")}`;
+
+    const mesAplicacion = mesEfecto || mesSiguienteStr;
+    const aplicarInmediato = mesAplicacion <= mesActual;
+
     if (usuario && !usuario.esDemo && supabase) {
       await supabase.from("actualizaciones_renta").insert({
         contrato_id: viviendaActiva.id,
-        fecha_aplicacion: hoyIso,
+        fecha_aplicacion: `${mesAplicacion}-01`,
         renta_anterior_eur: viviendaActiva.rentaBaseEur,
         indice_aplicado: normaAplicada,
         porcentaje_subida: porcentajeSubida,
         renta_nueva_eur: nuevaRentaEur,
       });
-      await supabase
-        .from("contratos")
-        .update({
-          renta_mensual_eur: nuevaRentaEur,
-          ultima_actualizacion_renta: hoyIso,
-        })
-        .eq("id", viviendaActiva.id);
+
+      if (aplicarInmediato) {
+        await supabase
+          .from("contratos")
+          .update({
+            renta_mensual_eur: nuevaRentaEur,
+            renta_programada_eur: null,
+            mes_efecto_renta: null,
+            ultima_actualizacion_renta: hoyIso,
+          })
+          .eq("id", viviendaActiva.id);
+
+        // Si el recibo del mes actual está pendiente y no es primer mes prorrateado, actualizar su importe
+        const movPendienteMes = viviendaActiva.movimientos.find(
+          (m) =>
+            m.tipo === "renta" &&
+            m.mesReferencia === mesActual &&
+            m.estado === "pendiente" &&
+            !m.concepto.toLowerCase().includes("prorrateo")
+        );
+        if (movPendienteMes) {
+          await supabase
+            .from("movimientos")
+            .update({ importe_total_eur: nuevaRentaEur })
+            .eq("id", movPendienteMes.id);
+        }
+      } else {
+        await supabase
+          .from("contratos")
+          .update({
+            renta_programada_eur: nuevaRentaEur,
+            mes_efecto_renta: mesAplicacion,
+            ultima_actualizacion_renta: hoyIso,
+          })
+          .eq("id", viviendaActiva.id);
+      }
     }
+
     actualizarVivienda((v) => ({
       ...v,
-      rentaBaseEur: nuevaRentaEur,
+      ...(aplicarInmediato
+        ? {
+            rentaBaseEur: nuevaRentaEur,
+            rentaProgramadaEur: undefined,
+            mesEfectoRenta: undefined,
+            movimientos: v.movimientos.map((m) =>
+              m.tipo === "renta" &&
+              m.mesReferencia === mesActual &&
+              m.estado === "pendiente" &&
+              !m.concepto.toLowerCase().includes("prorrateo")
+                ? { ...m, importeEur: nuevaRentaEur }
+                : m
+            ),
+          }
+        : {
+            rentaProgramadaEur: nuevaRentaEur,
+            mesEfectoRenta: mesAplicacion,
+          }),
       ultimaActualizacionRenta: hoyIso,
     }));
   };
@@ -1628,7 +1706,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     contratoId: string,
     nuevaRenta: number,
     diaPagoMes: number,
-    rangoPagoFin?: number
+    rangoPagoFin?: number,
+    fechaInicio?: string
   ): Promise<{ ok: boolean; mensaje: string }> => {
     const rentaValida = Number(nuevaRenta);
     const diaValido = Math.min(28, Math.max(1, Math.round(Number(diaPagoMes) || 5)));
@@ -1636,29 +1715,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       rangoPagoFin && rangoPagoFin > diaValido
         ? Math.min(28, Math.round(Number(rangoPagoFin)))
         : undefined;
+    const fechaInicioValida =
+      fechaInicio && /^\d{4}-\d{2}-\d{2}$/.test(fechaInicio.slice(0, 10))
+        ? fechaInicio.slice(0, 10)
+        : undefined;
 
     if (!Number.isFinite(rentaValida) || rentaValida <= 0) {
       return { ok: false, mensaje: "Introduce una renta mensual válida mayor que 0 €." };
     }
 
     if (usuario && !usuario.esDemo && supabase) {
+      const payloadUpdate: Record<string, unknown> = {
+        renta_mensual_eur: rentaValida,
+        dia_pago_mes: diaValido,
+        rango_pago_fin: finValido ?? null,
+      };
+      if (fechaInicioValida) {
+        payloadUpdate.fecha_inicio = fechaInicioValida;
+      }
+
       const { error } = await supabase
         .from("contratos")
-        .update({
-          renta_mensual_eur: rentaValida,
-          dia_pago_mes: diaValido,
-          rango_pago_fin: finValido ?? null,
-        })
+        .update(payloadUpdate)
         .eq("id", contratoId);
 
-      // Fallback si las columnas dia_pago_mes / rango_pago_fin aún no existen en BD
       if (error) {
         const { error: errFallback } = await supabase
           .from("contratos")
-          .update({ renta_mensual_eur: rentaValida })
+          .update({
+            renta_mensual_eur: rentaValida,
+            ...(fechaInicioValida ? { fecha_inicio: fechaInicioValida } : {}),
+          })
           .eq("id", contratoId);
         if (errFallback) {
           return { ok: false, mensaje: "No se pudo guardar el cambio en la base de datos." };
+        }
+      }
+
+      // Si cambió la fecha de inicio, sincronizar recibos históricos pendientes en servidor y recargar
+      if (fechaInicioValida) {
+        try {
+          const { data: sess } = await supabase.auth.getSession();
+          const token = sess.session?.access_token;
+          if (token) {
+            await fetch("/api/rentas/sync", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`,
+              },
+            });
+            await cargarDatosRealesSupabase(
+              usuario.id || "",
+              usuario.email,
+              { nombre_completo: usuario.nombre, rol: usuario.rol }
+            );
+          }
+        } catch {
+          // No bloqueante
         }
       }
     }
@@ -1671,12 +1785,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               rentaBaseEur: rentaValida,
               diaPagoMes: diaValido,
               rangoPagoFin: finValido,
+              ...(fechaInicioValida ? { fechaInicio: fechaInicioValida } : {}),
             }
           : v
       )
     );
     mostrarToast(
-      `Renta actualizada a ${rentaValida.toFixed(2)} €/mes (${formatearDiaPago(
+      `Contrato actualizado: ${rentaValida.toFixed(2)} €/mes (${formatearDiaPago(
         diaValido,
         finValido
       )}).`
@@ -1686,7 +1801,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       mensaje: `Guardado: ${rentaValida.toFixed(2)} €/mes · Pago ${formatearDiaPago(
         diaValido,
         finValido
-      )}.`,
+      )}${fechaInicioValida ? ` · Inicio ${fechaInicioValida}` : ""}.`,
     };
   };
 
@@ -2079,20 +2194,81 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let contratoId = `viv-${Date.now()}`;
     let viviendaId = contratoId;
 
-    const fechaRefInicio = fechaInicio
-      ? new Date(`${fechaInicio.slice(0, 10)}T12:00:00Z`)
-      : new Date();
-    const cicloInicio = calcularCicloPagoMensual({
+    const ahora = new Date();
+    const listaMeses = generarListaMesesDesdeInicio(
+      fechaInicio,
+      ahora,
       diaPagoMes,
       rangoPagoFin,
-      fechaReferencia: Number.isNaN(fechaRefInicio.getTime())
-        ? new Date()
-        : fechaRefInicio,
+      24
+    );
+
+    const recibosIniciales: MovimientoDemo[] = listaMeses.map((itemMes) => {
+      const prorrateo = itemMes.esPrimerMesContrato
+        ? calcularProrrateoPrimerMes(fechaInicio, rentaBaseEur)
+        : {
+            importe: rentaBaseEur,
+            esProrrateado: false,
+            diasCobrados: 30,
+            diasDelMes: 30,
+          };
+
+      const concepto = prorrateo.esProrrateado
+        ? `Mensualidad ${itemMes.periodoMesLabel} (prorrateo ${prorrateo.diasCobrados}/${prorrateo.diasDelMes} días)`
+        : `Mensualidad ${itemMes.periodoMesLabel}`;
+
+      const esPasado = !itemMes.esMesActual;
+      return {
+        id: `mov-init-${itemMes.mesReferencia}-${Date.now()}`,
+        tipo: "renta",
+        concepto,
+        periodoMes: itemMes.periodoMesLabel,
+        importeEur: prorrateo.importe,
+        estado: esPasado ? "verificado_propietario" : "pendiente",
+        fechaVencimiento: formatearDiaPago(diaPagoMes, rangoPagoFin),
+        fechaPago: esPasado
+          ? itemMes.esPrimerMesContrato
+            ? fechaInicio.slice(0, 10)
+            : `${itemMes.mesReferencia}-01`
+          : undefined,
+        mesReferencia: itemMes.mesReferencia,
+        fechaLimitePago: itemMes.fechaLimitePago,
+        esHistoricoInicial: esPasado,
+      };
     });
+
+    // Si la fecha de inicio es futura, dejar al menos la previsión del primer mes
+    if (recibosIniciales.length === 0) {
+      const fechaRefInicio = fechaInicio
+        ? new Date(`${fechaInicio.slice(0, 10)}T12:00:00Z`)
+        : ahora;
+      const cicloInicio = calcularCicloPagoMensual({
+        diaPagoMes,
+        rangoPagoFin,
+        fechaReferencia: Number.isNaN(fechaRefInicio.getTime())
+          ? ahora
+          : fechaRefInicio,
+      });
+      const prorrateoFuturo = calcularProrrateoPrimerMes(fechaInicio, rentaBaseEur);
+      recibosIniciales.push({
+        id: `mov-init-${Date.now()}`,
+        tipo: "renta",
+        concepto: prorrateoFuturo.esProrrateado
+          ? `Mensualidad ${cicloInicio.periodoMesLabel} (prorrateo ${prorrateoFuturo.diasCobrados}/${prorrateoFuturo.diasDelMes} días)`
+          : `Mensualidad ${cicloInicio.periodoMesLabel}`,
+        periodoMes: cicloInicio.periodoMesLabel,
+        importeEur: prorrateoFuturo.importe,
+        estado: "pendiente",
+        fechaVencimiento: formatearDiaPago(diaPagoMes, rangoPagoFin),
+        mesReferencia: cicloInicio.mesReferencia,
+        fechaLimitePago: cicloInicio.fechaLimitePago,
+        esHistoricoInicial: false,
+      });
+    }
+
     const emailsIniciales = emailInquilino?.trim()
       ? [emailInquilino.trim().toLowerCase()]
       : [];
-    let primerMovId = `mov-init-${Date.now()}`;
 
     if (usuario && !usuario.esDemo && supabase && usuario.id) {
       const { data: viv } = await supabase
@@ -2127,7 +2303,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .single();
         if (cont?.id) {
           contratoId = cont.id;
-          // Guardar día de pago y emails_inquilinos
           try {
             await supabase
               .from("contratos")
@@ -2141,23 +2316,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             // Columnas opcionales
           }
 
-          // Generar inmediatamente el primer recibo de renta pendiente del mes de inicio del contrato
+          // Insertar todos los recibos generados (históricos pagados + mes en curso pendiente)
           try {
-            const { data: movCreado } = await supabase
+            const filasInsert = recibosIniciales.map((r) => ({
+              contrato_id: cont.id,
+              tipo: "renta",
+              concepto: r.concepto,
+              periodo_mes: r.periodoMes,
+              importe_total_eur: r.importeEur,
+              estado_pago: r.estado,
+              fecha_pago: r.fechaPago || null,
+              mes_referencia: r.mesReferencia || null,
+              fecha_limite_pago: r.fechaLimitePago || null,
+              es_historico_inicial: Boolean(r.esHistoricoInicial),
+            }));
+            const { data: movsInsertados } = await supabase
               .from("movimientos")
-              .insert({
-                contrato_id: cont.id,
-                tipo: "renta",
-                concepto: `Mensualidad ${cicloInicio.periodoMesLabel}`,
-                periodo_mes: cicloInicio.periodoMesLabel,
-                importe_total_eur: rentaBaseEur,
-                estado_pago: "pendiente",
-                mes_referencia: cicloInicio.mesReferencia,
-                fecha_limite_pago: cicloInicio.fechaLimitePago,
-              })
-              .select("id")
-              .single();
-            if (movCreado?.id) primerMovId = String(movCreado.id);
+              .insert(filasInsert)
+              .select("id, mes_referencia");
+            if (Array.isArray(movsInsertados)) {
+              for (const ins of movsInsertados) {
+                const target = recibosIniciales.find(
+                  (r) => r.mesReferencia === ins.mes_referencia
+                );
+                if (target) target.id = String(ins.id);
+              }
+            }
           } catch {
             // Fallback sin columnas opcionales
           }
@@ -2207,19 +2391,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ],
       fotosEstadoInicial: [],
       comunicaciones: [],
-      movimientos: [
-        {
-          id: primerMovId,
-          tipo: "renta",
-          concepto: `Mensualidad ${cicloInicio.periodoMesLabel}`,
-          periodoMes: cicloInicio.periodoMesLabel,
-          importeEur: rentaBaseEur,
-          estado: "pendiente",
-          fechaVencimiento: formatearDiaPago(diaPagoMes, rangoPagoFin),
-          mesReferencia: cicloInicio.mesReferencia,
-          fechaLimitePago: cicloInicio.fechaLimitePago,
-        },
-      ],
+      movimientos: recibosIniciales.slice().reverse(),
       incidencias: [],
     };
     setViviendas((prev) => [nueva, ...prev]);
@@ -2230,10 +2402,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const vincularPorCodigo = async (codigo: string) => {
     const limpio = codigo.trim().toUpperCase();
     if (usuario && !usuario.esDemo && supabase && usuario.id) {
-      const { data } = await supabase.rpc("vincular_contrato_por_codigo", {
+      const { data, error } = await supabase.rpc("vincular_contrato_por_codigo", {
         p_codigo: limpio,
       });
-      if (data?.ok) {
+      if (!error && data?.ok) {
         await cargarDatosRealesSupabase(usuario.id, usuario.email, {
           nombre_completo: usuario.nombre,
           rol: usuario.rol,
@@ -2247,7 +2419,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ok: false,
         mensaje:
           data?.error ||
-          `No encontramos ningún contrato disponible con el código "${limpio}".`,
+          error?.message ||
+          `No encontramos ningún contrato autorizado con el código "${limpio}".`,
       };
     }
 
